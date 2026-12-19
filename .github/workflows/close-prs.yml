@@ -1,0 +1,29 @@
+# Closes every PR opened on a read-only split repo and points to the monorepo.
+# Source of truth: governance/split-repos/ in sussurrante/whisper. It is copied into
+# php/.github/workflows/ and laravel/.github/workflows/ so the subtree split carries it
+# (a workflow committed only on the split repo would make the split push non-fast-forward).
+# governance/check.py keeps the copies identical.
+name: Close PRs
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions: {}
+
+jobs:
+  close:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      # No checkout: this runs with write access on untrusted PRs and must never touch their code.
+      - name: Close with a pointer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          prefix="${REPO#sussurrante/whisper-}"
+          [ "$prefix" = "php" ] || [ "$prefix" = "laravel" ] || prefix=""
+          gh pr close "$PR" --repo "$REPO" --comment "Thanks, but this repository is a read-only split of \`${prefix:-the package}/\` in the monorepo and takes no PRs or issues. Please open this change against https://github.com/sussurrante/whisper (the code lives in \`${prefix:-<package>}/\`) and see https://github.com/sussurrante/whisper/blob/main/CONTRIBUTING.md."
