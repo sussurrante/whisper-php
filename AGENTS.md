@@ -5,3 +5,9 @@ The PHP Whisper SDK, published to Packagist as `sussurrante/whisper` (provisiona
 - Target `php ^8.3` ([support matrix](../docs/support-matrix.md)). The SDK shape is in [#19](https://github.com/sussurrante/whisper/issues/19) and [ADR 0007](../docs/adr/0007-output-semantics-language-predetection-annotation-filter.md).
 - Format with Pint (`composer format`), syntax-lint with `composer lint`, from `php/`. CI runs `composer format:check` and `composer lint`.
 - The package ships PHP code only. The Native core is fetched by the verified install step ([ADR 0006](../docs/adr/0006-native-core-delivery.md)), never vendored here.
+
+## Tests and the temporary core path
+
+- `composer test` runs PHPUnit from `php/` (needs ext-ffi for the `native` suite; the `php` on some dev machines has none, so run `/usr/bin/php vendor/bin/phpunit`). `tests/Unit` needs nothing; `tests/Native` needs the built Native core (`cargo build -p sussurrante-whisper-cdylib`) and the model and fixture (`cargo xtask core fetch`), and skips itself without them. It includes the 200-transcription RSS check (about 5 minutes in a debug build).
+- **Temporary (until core install and target resolution, #42):** the SDK finds the Native core through `Whisper::create(coreDir: ...)` or the `SUSSURRANTE_WHISPER_CORE_DIR` environment variable (a directory holding `libsussurrante_whisper.so`/`.dylib`; the cdylib build puts it in `target/debug`). Neither is the final API. There is no verification, version check or target resolution yet.
+- Conformance: `cargo xtask conformance php` runs `tests/conformance/driver.php` (the PHP conformance driver) and judges its JSONL with the comparator. `tests/conformance/manifest.json` is the SDK's conformance manifest. Until model management (#43) the driver maps a registry model ID to the cached file and the SDK takes `model` as a path.

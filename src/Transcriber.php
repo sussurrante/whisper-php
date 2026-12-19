@@ -1,0 +1,14 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Sussurrante\Whisper;
+
+interface Transcriber
+{
+    public function transcribe(string|Audio $audio, ?string $model = null, ?string $language = null, ?string $prompt = null, ?int $threads = null, mixed ...$unknown): Transcript;
+
+    public function preload(?string $model = null): void;
+
+    public function release(): void;
+}

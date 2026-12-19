@@ -4,10 +4,12 @@
     "type": "library",
     "license": "MIT",
     "require": {
-        "php": "^8.3"
+        "php": "^8.3",
+        "ext-json": "*"
     },
     "require-dev": {
-        "laravel/pint": "^1.18"
+        "laravel/pint": "^1.18",
+        "phpunit/phpunit": "^12.0"
     },
     "autoload": {
         "psr-4": {
@@ -17,10 +19,20 @@
     "scripts": {
         "format": "pint",
         "format:check": "pint --test",
-        "lint": "find src tests -name '*.php' -print0 | xargs -0 -r -n1 php -l"
+        "lint": "find src tests -name '*.php' -print0 | xargs -0 -r -n1 php -l",
+        "test": "phpunit"
     },
     "config": {
         "sort-packages": true
     },
-    "minimum-stability": "stable"
+    "minimum-stability": "stable",
+    "autoload-dev": {
+        "psr-4": {
+            "Sussurrante\\Whisper\\Tests\\": "tests/"
+        }
+    },
+    "suggest": {
+        "ext-ffi": "Required by the FFI adapter",
+        "psr/log": "PSR-3 logging of Diagnostics warnings"
+    }
 }

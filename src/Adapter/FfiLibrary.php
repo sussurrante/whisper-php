@@ -1,0 +1,112 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Sussurrante\Whisper\Adapter;
+
+use Sussurrante\Whisper\ErrorCategory;
+use Sussurrante\Whisper\Exception\Failure;
+
+/**
+ * The Native core's JSON C ABI through ext-ffi. One instance per library file per process: the
+ * `FFI` object, and the C callback pointers that arrive with the abort hook (#36), are
+ * process-wide statics (#13: a closure converted per job grows a worker's memory without bound,
+ * so callbacks are converted once and per-job state goes through `user_data`).
+ *
+ * @internal
+ */
+final class FfiLibrary
+{
+    public const FILE = PHP_OS_FAMILY === 'Darwin' ? 'libsussurrante_whisper.dylib' : 'libsussurrante_whisper.so';
+
+    private const CDEF = <<<'C'
+        typedef struct wsp_model wsp_model;
+        char *wsp_info(void);
+        wsp_model *wsp_model_load(const char *path, char **error_envelope);
+        char *wsp_transcribe_file(wsp_model *model, const char *path, const char *options_json);
+        void wsp_model_free(wsp_model *model);
+        void wsp_string_free(char *s);
+        C;
+
+    /** @var array<string, self> */
+    private static array $loaded = [];
+
+    private function __construct(private readonly \FFI $ffi) {}
+
+    public static function open(string $directory): self
+    {
+        $file = rtrim($directory, '/') . '/' . self::FILE;
+        if (isset(self::$loaded[$file])) {
+            return self::$loaded[$file];
+        }
+        if (! extension_loaded('ffi')) {
+            throw Failure::of(ErrorCategory::AdapterUnavailable, 'the ffi adapter needs ext-ffi, which is not loaded');
+        }
+        if (! is_file($file)) {
+            throw Failure::of(ErrorCategory::CoreNotInstalled, "the Native core is not installed: $file does not exist (the install step arrives with #42; for now build it with `cargo build -p sussurrante-whisper-cdylib` and pass its directory as coreDir or SUSSURRANTE_WHISPER_CORE_DIR)");
+        }
+        try {
+            $ffi = \FFI::cdef(self::CDEF, $file);
+        } catch (\FFI\Exception $e) {
+            throw Failure::of(ErrorCategory::AdapterUnavailable, "FFI could not load $file: " . $e->getMessage(), $e);
+        }
+
+        return self::$loaded[$file] = new self($ffi);
+    }
+
+    /** @return array<string, mixed> */
+    public function info(): array
+    {
+        return $this->decode($this->take($this->ffi->wsp_info()));
+    }
+
+    /** Loads a model; the handle must reach `freeModel()`. */
+    public function loadModel(string $path): \FFI\CData
+    {
+        $error = $this->ffi->new('char*');
+        $model = $this->ffi->wsp_model_load($path, \FFI::addr($error));
+        // FFI turns a NULL pointer return into PHP null.
+        if ($model === null) {
+            $envelope = \FFI::isNull($error) ? '' : $this->take($error);
+            throw Failure::fromWire($this->decode($envelope)['error'] ?? null);
+        }
+
+        return $model;
+    }
+
+    public function freeModel(\FFI\CData $model): void
+    {
+        $this->ffi->wsp_model_free($model);
+    }
+
+    /** @return array<string, mixed> The decoded envelope */
+    public function transcribeFile(\FFI\CData $model, string $path, string $optionsJson): array
+    {
+        return $this->decode($this->take($this->ffi->wsp_transcribe_file($model, $path, $optionsJson)));
+    }
+
+    /** Copies a returned C string into PHP and frees it through the ABI. */
+    private function take(?\FFI\CData $ptr): string
+    {
+        if ($ptr === null || \FFI::isNull($ptr)) {
+            throw Failure::of(ErrorCategory::Internal, 'the Native core returned a NULL string');
+        }
+        try {
+            return \FFI::string($ptr);
+        } finally {
+            $this->ffi->wsp_string_free($ptr);
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private function decode(string $json): array
+    {
+        try {
+            $data = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            throw Failure::of(ErrorCategory::Internal, 'the Native core returned invalid JSON: ' . $e->getMessage(), $e);
+        }
+
+        return is_array($data) ? $data : throw Failure::of(ErrorCategory::Internal, 'the Native core returned a non-object envelope');
+    }
+}
