@@ -1,0 +1,26 @@
+{
+    "name": "sussurrante/whisper",
+    "description": "Local Whisper speech-to-text for PHP, over the Native core.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.3"
+    },
+    "require-dev": {
+        "laravel/pint": "^1.18"
+    },
+    "autoload": {
+        "psr-4": {
+            "Sussurrante\\Whisper\\": "src/"
+        }
+    },
+    "scripts": {
+        "format": "pint",
+        "format:check": "pint --test",
+        "lint": "find src tests -name '*.php' -print0 | xargs -0 -r -n1 php -l"
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable"
+}

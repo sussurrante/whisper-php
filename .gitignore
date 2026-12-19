@@ -1,0 +1,4 @@
+vendor/
+.pint.cache
+.phpunit.cache
+composer.lock
