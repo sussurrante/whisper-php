@@ -24,10 +24,14 @@ final class Whisper implements Transcriber
 
     private ?string $loadedModel = null;
 
+    /** Milliseconds the last load() spent loading a model; null when it was already loaded. */
+    private ?int $loadMs = null;
+
     private function __construct(
         private readonly string $adapter,
         private readonly ?string $model,
         private readonly ?int $threads,
+        private readonly ?float $timeout,
         private readonly ?string $coreDir,
     ) {}
 
@@ -35,7 +39,7 @@ final class Whisper implements Transcriber
     private function __clone() {}
 
     /**
-     * The argument order is #19 Q8's. Not built in this slice: `timeout`, `cacheRoot`, `ffmpeg`
+     * The argument order is #19 Q8's. Not built in this slice: `cacheRoot`, `ffmpeg`
      * and `logger` are accepted as null and raise InvalidUsage when set. `adapter: 'process'`
      * is accepted and fails with `adapter_unavailable` when first used (#44).
      *
@@ -56,13 +60,13 @@ final class Whisper implements Transcriber
         if (! in_array($adapter, ['auto', 'ffi', 'process'], true)) {
             throw Failure::of(ErrorCategory::InvalidOptions, "unknown adapter '$adapter': expected auto, ffi or process");
         }
-        foreach (['timeout' => $timeout, 'cacheRoot' => $cacheRoot, 'ffmpeg' => $ffmpeg, 'logger' => $logger] as $name => $value) {
+        foreach (['cacheRoot' => $cacheRoot, 'ffmpeg' => $ffmpeg, 'logger' => $logger] as $name => $value) {
             if ($value !== null) {
                 throw Failure::of(ErrorCategory::InvalidOptions, "$name is not implemented in this slice");
             }
         }
 
-        return new self($adapter, $model, $threads, $coreDir);
+        return new self($adapter, $model, $threads, $timeout, $coreDir);
     }
 
     public function transcribe(
@@ -73,9 +77,8 @@ final class Whisper implements Transcriber
         ?int $threads = null,
         ?float $timeout = null,
     ): Transcript {
-        if ($timeout !== null) {
-            throw Failure::of(ErrorCategory::InvalidOptions, 'timeout is not implemented in this slice');
-        }
+        $started = hrtime(true);
+        $timeout ??= $this->timeout;
         $path = is_string($audio) ? Audio::file($audio)->path : $audio->path;
         $options = array_filter([
             'language' => $language,
@@ -84,16 +87,39 @@ final class Whisper implements Transcriber
         ], fn($v) => $v !== null);
 
         $ffi = $this->load($model);
+        $run = [];
+        if ($timeout !== null) {
+            $total = self::milliseconds($timeout);
+            // Hand-off (wire-format.md): the core gets the time that remains, so a lazy model load
+            // inside this call counts against the Timeout. A non-positive Timeout goes through
+            // unchanged: the core rejects it as invalid_options.
+            $remaining = $total >= 1 ? $total - intdiv((int) (hrtime(true) - $started), 1_000_000) : $total;
+            if ($total >= 1 && $remaining < 1) {
+                throw Failure::of(ErrorCategory::Timeout, 'the timeout elapsed before the transcription started');
+            }
+            $run['timeout_ms'] = $remaining;
+        }
         $envelope = $ffi->transcribeFile(
             $this->handle,
             $path,
             $options === [] ? '{}' : json_encode($options, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+            $run === [] ? '{}' : json_encode($run, JSON_THROW_ON_ERROR),
         );
         if (($envelope['ok'] ?? false) !== true) {
             throw Failure::fromWire($envelope['error'] ?? null);
         }
 
-        return Transcript::fromArray($envelope['result'], $envelope['diag'] ?? []);
+        // The SDK loads the model before the call, so the core sees it as already loaded: the
+        // spec's load_ms (null if already loaded) is the SDK's own measurement.
+        $diagnostics = ['load_ms' => $this->loadMs] + ($envelope['diag'] ?? []);
+
+        return Transcript::fromArray($envelope['result'], $diagnostics);
+    }
+
+    /** Seconds to whole milliseconds, rounding a positive fraction up so it never becomes 0. */
+    private static function milliseconds(float $seconds): int
+    {
+        return (int) ceil(round($seconds * 1000, 6));
     }
 
     public function preload(?string $model = null): void
@@ -118,6 +144,7 @@ final class Whisper implements Transcriber
     /** Resolves the adapter and the library lazily, then loads or swaps the model. */
     private function load(?string $model): FfiAdapter
     {
+        $this->loadMs = null;
         $model ??= $this->model;
         if ($model === null) {
             throw Failure::of(ErrorCategory::InvalidOptions, 'no model: pass one to create() or transcribe() (the registry default arrives with model management)');
@@ -139,8 +166,10 @@ final class Whisper implements Transcriber
             $this->release();
         }
         if ($this->handle === null) {
+            $loadStarted = hrtime(true);
             $this->handle = $this->ffi->loadModel($model);
             $this->loadedModel = $model;
+            $this->loadMs = intdiv((int) (hrtime(true) - $loadStarted), 1_000_000);
         }
 
         return $this->ffi;

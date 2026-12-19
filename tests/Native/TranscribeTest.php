@@ -10,6 +10,7 @@ use Sussurrante\Whisper\ErrorCategory;
 use Sussurrante\Whisper\Exception\AudioException;
 use Sussurrante\Whisper\Exception\InvalidUsage;
 use Sussurrante\Whisper\Exception\ModelException;
+use Sussurrante\Whisper\Exception\TranscriptionFailed;
 use Sussurrante\Whisper\Exception\WhisperException;
 use Sussurrante\Whisper\Tests\NativeCore;
 use Sussurrante\Whisper\Whisper;
@@ -73,8 +74,6 @@ final class TranscribeTest extends TestCase
 
     public function test_load_ms_is_null_on_the_first_transcription_after_an_explicit_preload(): void
     {
-        $this->markTestSkipped('core bug, routed to #36: load_ms is non-null on the first transcription after preload(); enable when fixed');
-
         $w = $this->whisper();
         $w->preload();
         $this->assertNull($w->transcribe(self::fixture('jfk.wav'))->diagnostics['load_ms']);
@@ -135,5 +134,45 @@ final class TranscribeTest extends TestCase
 
         $this->assertSame('en', $t->language);
         $this->assertNull($t->languageProbability);
+    }
+
+    public function test_a_per_call_timeout_that_expires_is_the_timeout_category(): void
+    {
+        try {
+            $this->whisper()->transcribe(self::fixture('silence_5s.wav'), timeout: 0.001);
+            $this->fail('expected TranscriptionFailed');
+        } catch (TranscriptionFailed $e) {
+            $this->assertSame(ErrorCategory::Timeout, $e->category());
+        }
+    }
+
+    public function test_the_create_default_timeout_applies_and_a_call_can_override_it(): void
+    {
+        self::requireNative();
+        $w = Whisper::create(adapter: 'ffi', model: self::modelPath(), threads: 4, timeout: 0.001, coreDir: self::coreDir());
+
+        try {
+            $w->transcribe(self::fixture('silence_5s.wav'));
+            $this->fail('expected TranscriptionFailed');
+        } catch (TranscriptionFailed $e) {
+            $this->assertSame(ErrorCategory::Timeout, $e->category());
+        }
+        $this->assertSame('en', $w->transcribe(self::fixture('jfk.wav'), timeout: 600.0)->language);
+    }
+
+    public function test_a_timeout_of_zero_is_invalid_options(): void
+    {
+        $this->expectException(InvalidUsage::class);
+        $this->whisper()->transcribe(self::fixture('silence_5s.wav'), timeout: 0.0);
+    }
+
+    public function test_the_time_a_lazy_load_takes_counts_against_the_timeout(): void
+    {
+        self::requireNative();
+        // A fresh instance loads the model inside the call; 1 ms is gone before the engine starts.
+        $w = Whisper::create(adapter: 'ffi', model: self::modelPath(), coreDir: self::coreDir());
+
+        $this->expectException(TranscriptionFailed::class);
+        $w->transcribe(self::fixture('jfk.wav'), timeout: 0.001);
     }
 }

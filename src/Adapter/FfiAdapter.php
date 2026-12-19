@@ -24,7 +24,8 @@ final class FfiAdapter
         typedef struct wsp_model wsp_model;
         char *wsp_info(void);
         wsp_model *wsp_model_load(const char *path, char **error_envelope);
-        char *wsp_transcribe_file(wsp_model *model, const char *path, const char *options_json);
+        char *wsp_transcribe_file_run(wsp_model *model, const char *path, const char *options_json,
+                                      const char *run_json, void *abort, void *user_data);
         void wsp_model_free(wsp_model *model);
         void wsp_string_free(char *s);
         C;
@@ -89,9 +90,11 @@ final class FfiAdapter
     }
 
     /** @return array<string, mixed> The decoded envelope */
-    public function transcribeFile(\FFI\CData $model, string $path, string $optionsJson): array
+    public function transcribeFile(\FFI\CData $model, string $path, string $optionsJson, string $runJson = '{}'): array
     {
-        return $this->decode($this->take($this->ffi->wsp_transcribe_file($model, $path, $optionsJson)));
+        // No abort callback and no user_data yet: the abort surface is not declared (#36 added
+        // the hook; wiring it is a later ticket).
+        return $this->decode($this->take($this->ffi->wsp_transcribe_file_run($model, $path, $optionsJson, $runJson, null, null)));
     }
 
     /** Copies a returned C string into PHP and frees it through the ABI. */

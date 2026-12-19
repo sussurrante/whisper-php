@@ -86,8 +86,11 @@ foreach ($files as $file) {
     if (($case['op'] ?? 'transcribe') !== 'transcribe') {
         fail("case '$id': op '{$case['op']}' is not implemented in the PHP driver yet");
     }
-    if (! empty($case['run'])) {
-        fail("case '$id': run parameters are not implemented in the PHP driver yet");
+    $run = $case['run'] ?? [];
+    foreach (array_keys($run) as $key) {
+        if ($key !== 'timeout_ms') {
+            fail("case '$id': run parameter '$key' is not implemented in the PHP driver yet");
+        }
     }
     $input = $case['input'];
     if ($input['kind'] !== 'file') {
@@ -109,6 +112,10 @@ foreach ($files as $file) {
     $options = $case['options'];
     $modelId = $options['model'] ?? fail("case '$id' has no model");
     unset($options['model']);
+    if (isset($run['timeout_ms'])) {
+        // The SDK's timeout is in seconds (#19 Q8); the wire's is milliseconds.
+        $options['timeout'] = $run['timeout_ms'] / 1000;
+    }
     $entry = null;
     foreach ($registry['models'] as $m) {
         if ($m['id'] === $modelId) {

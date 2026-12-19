@@ -50,7 +50,7 @@ final class CreationTest extends TestCase
         $names = array_map(fn(\ReflectionParameter $p) => $p->getName(), (new \ReflectionMethod(Whisper::class, 'create'))->getParameters());
         $this->assertSame(['adapter', 'model', 'threads', 'timeout', 'cacheRoot', 'coreDir', 'ffmpeg', 'logger'], $names);
 
-        foreach (['timeout' => 5.0, 'cacheRoot' => '/c', 'ffmpeg' => false] as $arg => $value) {
+        foreach (['cacheRoot' => '/c', 'ffmpeg' => false] as $arg => $value) {
             try {
                 Whisper::create(...[$arg => $value]);
                 $this->fail("expected InvalidUsage for $arg");
@@ -61,14 +61,10 @@ final class CreationTest extends TestCase
         }
     }
 
-    public function test_transcribe_has_the_specs_signature_and_rejects_a_timeout_for_now(): void
+    public function test_transcribe_has_the_specs_signature(): void
     {
         $names = array_map(fn(\ReflectionParameter $p) => $p->getName(), (new \ReflectionMethod(Whisper::class, 'transcribe'))->getParameters());
         $this->assertSame(['audio', 'model', 'language', 'prompt', 'threads', 'timeout'], $names);
-
-        $this->expectException(InvalidUsage::class);
-        $this->expectExceptionMessage('not implemented in this slice');
-        Whisper::create(model: '/m.bin')->transcribe('/a.wav', timeout: 1.0);
     }
 
     public function test_the_process_adapter_error_names_its_ticket(): void
