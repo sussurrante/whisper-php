@@ -13,5 +13,8 @@
         <testsuite name="native">
             <directory>tests/Native</directory>
         </testsuite>
+        <testsuite name="memory">
+            <directory>tests/Memory</directory>
+        </testsuite>
     </testsuites>
 </phpunit>

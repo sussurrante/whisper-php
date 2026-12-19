@@ -71,6 +71,15 @@ final class TranscribeTest extends TestCase
         $this->whisper()->preload('/nonexistent/m.bin');
     }
 
+    public function test_load_ms_is_null_on_the_first_transcription_after_an_explicit_preload(): void
+    {
+        $this->markTestSkipped('core bug, routed to #36: load_ms is non-null on the first transcription after preload(); enable when fixed');
+
+        $w = $this->whisper();
+        $w->preload();
+        $this->assertNull($w->transcribe(self::fixture('jfk.wav'))->diagnostics['load_ms']);
+    }
+
     public function test_a_missing_audio_file_is_an_audio_exception(): void
     {
         try {
@@ -112,12 +121,6 @@ final class TranscribeTest extends TestCase
         } catch (InvalidUsage $e) {
             $this->assertSame(ErrorCategory::InvalidOptions, $e->category());
         }
-    }
-
-    public function test_an_option_the_sdk_does_not_know_is_invalid_options(): void
-    {
-        $this->expectException(InvalidUsage::class);
-        $this->whisper()->transcribe(self::fixture('jfk.wav'), temperature: 0.5);
     }
 
     public function test_a_path_with_a_nul_byte_is_invalid_options(): void

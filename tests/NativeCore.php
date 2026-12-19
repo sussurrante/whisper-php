@@ -34,7 +34,7 @@ trait NativeCore
         if (! extension_loaded('ffi')) {
             TestCase::markTestSkipped('ext-ffi is not loaded');
         }
-        foreach ([self::coreDir() . '/' . \Sussurrante\Whisper\Adapter\FfiLibrary::FILE, self::modelPath(), self::fixture('jfk.wav')] as $f) {
+        foreach ([self::coreDir() . '/' . \Sussurrante\Whisper\Adapter\FfiAdapter::FILE, self::modelPath(), self::fixture('jfk.wav')] as $f) {
             if (! is_file($f)) {
                 TestCase::markTestSkipped("$f is missing");
             }

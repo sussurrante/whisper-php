@@ -8,18 +8,19 @@ use Sussurrante\Whisper\ErrorCategory;
 use Sussurrante\Whisper\Exception\Failure;
 
 /**
- * The Native core's JSON C ABI through ext-ffi. One instance per library file per process: the
+ * The FFI adapter: the Native core's JSON C ABI through ext-ffi. One instance per library file per process: the
  * `FFI` object, and the C callback pointers that arrive with the abort hook (#36), are
  * process-wide statics (#13: a closure converted per job grows a worker's memory without bound,
  * so callbacks are converted once and per-job state goes through `user_data`).
  *
  * @internal
  */
-final class FfiLibrary
+final class FfiAdapter
 {
     public const FILE = PHP_OS_FAMILY === 'Darwin' ? 'libsussurrante_whisper.dylib' : 'libsussurrante_whisper.so';
 
     private const CDEF = <<<'C'
+        typedef unsigned long uintptr_t;
         typedef struct wsp_model wsp_model;
         char *wsp_info(void);
         wsp_model *wsp_model_load(const char *path, char **error_envelope);
@@ -30,6 +31,20 @@ final class FfiLibrary
 
     /** @var array<string, self> */
     private static array $loaded = [];
+
+    /** @var (callable(string, int): void)|null */
+    private static $trace = null;
+
+    /**
+     * Test seam: called with ('returned'|'freed', address) for every string the core returns and
+     * every string released through wsp_string_free, so ownership can be asserted exactly.
+     *
+     * @param  (callable(string, int): void)|null  $trace
+     */
+    public static function trace(?callable $trace): void
+    {
+        self::$trace = $trace;
+    }
 
     private function __construct(private readonly \FFI $ffi) {}
 
@@ -52,12 +67,6 @@ final class FfiLibrary
         }
 
         return self::$loaded[$file] = new self($ffi);
-    }
-
-    /** @return array<string, mixed> */
-    public function info(): array
-    {
-        return $this->decode($this->take($this->ffi->wsp_info()));
     }
 
     /** Loads a model; the handle must reach `freeModel()`. */
@@ -91,11 +100,20 @@ final class FfiLibrary
         if ($ptr === null || \FFI::isNull($ptr)) {
             throw Failure::of(ErrorCategory::Internal, 'the Native core returned a NULL string');
         }
+        $address = self::$trace === null ? 0 : $this->ffi->cast('uintptr_t', $ptr)->cdata;
+        self::$trace === null || (self::$trace)('returned', $address);
         try {
             return \FFI::string($ptr);
         } finally {
-            $this->ffi->wsp_string_free($ptr);
+            $this->free($ptr, $address);
         }
+    }
+
+    /** The one place a returned string is released through the ABI. */
+    private function free(\FFI\CData $ptr, int $address): void
+    {
+        $this->ffi->wsp_string_free($ptr);
+        self::$trace === null || (self::$trace)('freed', $address);
     }
 
     /** @return array<string, mixed> */

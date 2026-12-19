@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Sussurrante\Whisper\Tests\Unit;
 
 use PHPUnit\Framework\TestCase;
+use Sussurrante\Whisper\Audio;
 use Sussurrante\Whisper\ErrorCategory;
 use Sussurrante\Whisper\Exception\InvalidUsage;
 use Sussurrante\Whisper\Exception\NativeCoreException;
@@ -41,6 +42,61 @@ final class CreationTest extends TestCase
         } catch (InvalidUsage $e) {
             $this->assertSame(ErrorCategory::InvalidOptions, $e->category());
             $this->assertInstanceOf(\InvalidArgumentException::class, $e);
+        }
+    }
+
+    public function test_create_follows_the_specs_argument_order_and_rejects_what_is_not_built_yet(): void
+    {
+        $names = array_map(fn(\ReflectionParameter $p) => $p->getName(), (new \ReflectionMethod(Whisper::class, 'create'))->getParameters());
+        $this->assertSame(['adapter', 'model', 'threads', 'timeout', 'cacheRoot', 'coreDir', 'ffmpeg', 'logger'], $names);
+
+        foreach (['timeout' => 5.0, 'cacheRoot' => '/c', 'ffmpeg' => false] as $arg => $value) {
+            try {
+                Whisper::create(...[$arg => $value]);
+                $this->fail("expected InvalidUsage for $arg");
+            } catch (InvalidUsage $e) {
+                $this->assertSame(ErrorCategory::InvalidOptions, $e->category());
+                $this->assertStringContainsString('not implemented in this slice', $e->getMessage());
+            }
+        }
+    }
+
+    public function test_transcribe_has_the_specs_signature_and_rejects_a_timeout_for_now(): void
+    {
+        $names = array_map(fn(\ReflectionParameter $p) => $p->getName(), (new \ReflectionMethod(Whisper::class, 'transcribe'))->getParameters());
+        $this->assertSame(['audio', 'model', 'language', 'prompt', 'threads', 'timeout'], $names);
+
+        $this->expectException(InvalidUsage::class);
+        $this->expectExceptionMessage('not implemented in this slice');
+        Whisper::create(model: '/m.bin')->transcribe('/a.wav', timeout: 1.0);
+    }
+
+    public function test_the_process_adapter_error_names_its_ticket(): void
+    {
+        try {
+            Whisper::create(adapter: 'process', model: '/m.bin')->preload();
+            $this->fail('expected NativeCoreException');
+        } catch (NativeCoreException $e) {
+            $this->assertSame(ErrorCategory::AdapterUnavailable, $e->category());
+            $this->assertStringContainsString('#44', $e->getMessage());
+        }
+    }
+
+    public function test_a_whisper_cannot_be_cloned_because_a_clone_would_share_the_model_handle(): void
+    {
+        $whisper = Whisper::create(model: '/m.bin');
+
+        $this->expectException(\Error::class);
+        clone $whisper;
+    }
+
+    public function test_the_audio_nul_byte_message_does_not_point_to_something_that_does_not_exist(): void
+    {
+        try {
+            Audio::file("a\0b");
+            $this->fail('expected InvalidUsage');
+        } catch (InvalidUsage $e) {
+            $this->assertStringNotContainsString('Audio::bytes', $e->getMessage());
         }
     }
 }

@@ -70,6 +70,7 @@ foreach ($files as $file) {
     foreach ($case['requires'] ?? [] as $tag) {
         if (in_array($tag, ['external_decoder', 'adapter:process', 'network:mirror'], true)) {
             $skip = ['skipped' => 'environment', 'reason' => "$tag is unmet in the PHP SDK's ffi adapter run"];
+            break;
         } elseif (str_starts_with($tag, 'surface:')) {
             $skip = ['skipped' => 'not_applicable', 'reason' => "the PHP SDK does not declare $tag"];
             break;
@@ -127,6 +128,14 @@ foreach ($files as $file) {
     try {
         $transcript = $whisper->transcribe($audio, ...($options + ['model' => $modelPath]));
         $envelope = ['ok' => true, 'result' => $transcript->toArray(), 'diag' => $transcript->diagnostics];
+    } catch (\Error $e) {
+        // The driver's translation of a case option the SDK has no parameter for (ADR 0008: option
+        // names are not checked by conformance): PHP itself rejects an unknown named parameter, and
+        // that is the SDK's `invalid_options`.
+        if (! str_starts_with($e->getMessage(), 'Unknown named parameter')) {
+            throw $e;
+        }
+        $envelope = ['ok' => false, 'error' => ['code' => 'invalid_options', 'message' => $e->getMessage()]];
     } catch (WhisperException $e) {
         $envelope = ['ok' => false, 'error' => ['code' => $e->category()->value, 'message' => $e->getMessage()]];
     }

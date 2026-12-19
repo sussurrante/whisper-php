@@ -6,7 +6,7 @@ namespace Sussurrante\Whisper;
 
 interface Transcriber
 {
-    public function transcribe(string|Audio $audio, ?string $model = null, ?string $language = null, ?string $prompt = null, ?int $threads = null, mixed ...$unknown): Transcript;
+    public function transcribe(string|Audio $audio, ?string $model = null, ?string $language = null, ?string $prompt = null, ?int $threads = null, ?float $timeout = null): Transcript;
 
     public function preload(?string $model = null): void;
 

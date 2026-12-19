@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Sussurrante\Whisper;
 
-use Sussurrante\Whisper\Adapter\FfiLibrary;
+use Sussurrante\Whisper\Adapter\FfiAdapter;
 use Sussurrante\Whisper\Exception\Failure;
 
 /**
@@ -18,7 +18,7 @@ use Sussurrante\Whisper\Exception\Failure;
  */
 final class Whisper implements Transcriber
 {
-    private ?FfiLibrary $library = null;
+    private ?FfiAdapter $ffi = null;
 
     private ?\FFI\CData $handle = null;
 
@@ -31,18 +31,35 @@ final class Whisper implements Transcriber
         private readonly ?string $coreDir,
     ) {}
 
+    /** A clone would share the model handle, and both objects would free it. */
+    private function __clone() {}
+
     /**
+     * The argument order is #19 Q8's. Not built in this slice: `timeout`, `cacheRoot`, `ffmpeg`
+     * and `logger` are accepted as null and raise InvalidUsage when set. `adapter: 'process'`
+     * is accepted and fails with `adapter_unavailable` when first used (#44).
+     *
      * @param  'auto'|'ffi'|'process'  $adapter
      * @param  ?string  $coreDir  TEMPORARY: the directory holding the built Native core library
+     * @param  string|false|null  $ffmpeg
      */
     public static function create(
         string $adapter = 'auto',
         ?string $model = null,
         ?int $threads = null,
+        ?float $timeout = null,
+        ?string $cacheRoot = null,
         ?string $coreDir = null,
+        string|false|null $ffmpeg = null,
+        ?object $logger = null,
     ): self {
         if (! in_array($adapter, ['auto', 'ffi', 'process'], true)) {
             throw Failure::of(ErrorCategory::InvalidOptions, "unknown adapter '$adapter': expected auto, ffi or process");
+        }
+        foreach (['timeout' => $timeout, 'cacheRoot' => $cacheRoot, 'ffmpeg' => $ffmpeg, 'logger' => $logger] as $name => $value) {
+            if ($value !== null) {
+                throw Failure::of(ErrorCategory::InvalidOptions, "$name is not implemented in this slice");
+            }
         }
 
         return new self($adapter, $model, $threads, $coreDir);
@@ -54,10 +71,10 @@ final class Whisper implements Transcriber
         ?string $language = null,
         ?string $prompt = null,
         ?int $threads = null,
-        mixed ...$unknown,
+        ?float $timeout = null,
     ): Transcript {
-        if ($unknown !== []) {
-            throw Failure::of(ErrorCategory::InvalidOptions, 'unknown option(s): ' . implode(', ', array_keys($unknown)));
+        if ($timeout !== null) {
+            throw Failure::of(ErrorCategory::InvalidOptions, 'timeout is not implemented in this slice');
         }
         $path = is_string($audio) ? Audio::file($audio)->path : $audio->path;
         $options = array_filter([
@@ -66,8 +83,8 @@ final class Whisper implements Transcriber
             'threads' => $threads ?? $this->threads,
         ], fn($v) => $v !== null);
 
-        $library = $this->load($model);
-        $envelope = $library->transcribeFile(
+        $ffi = $this->load($model);
+        $envelope = $ffi->transcribeFile(
             $this->handle,
             $path,
             $options === [] ? '{}' : json_encode($options, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
@@ -87,7 +104,7 @@ final class Whisper implements Transcriber
     public function release(): void
     {
         if ($this->handle !== null) {
-            $this->library?->freeModel($this->handle);
+            $this->ffi?->freeModel($this->handle);
         }
         $this->handle = null;
         $this->loadedModel = null;
@@ -99,7 +116,7 @@ final class Whisper implements Transcriber
     }
 
     /** Resolves the adapter and the library lazily, then loads or swaps the model. */
-    private function load(?string $model): FfiLibrary
+    private function load(?string $model): FfiAdapter
     {
         $model ??= $this->model;
         if ($model === null) {
@@ -108,24 +125,24 @@ final class Whisper implements Transcriber
         if (str_contains($model, "\0")) {
             throw Failure::of(ErrorCategory::InvalidOptions, 'the model path contains a NUL byte');
         }
-        if ($this->library === null) {
+        if ($this->ffi === null) {
             if ($this->adapter === 'process') {
-                throw Failure::of(ErrorCategory::AdapterUnavailable, 'the process adapter is not implemented yet');
+                throw Failure::of(ErrorCategory::AdapterUnavailable, 'the process adapter is not implemented yet (#44)');
             }
             $dir = $this->coreDir ?? (getenv('SUSSURRANTE_WHISPER_CORE_DIR') ?: null);
             if ($dir === null) {
                 throw Failure::of(ErrorCategory::CoreNotInstalled, 'the Native core is not installed (set coreDir or SUSSURRANTE_WHISPER_CORE_DIR; the install step arrives with #42)');
             }
-            $this->library = FfiLibrary::open($dir);
+            $this->ffi = FfiAdapter::open($dir);
         }
         if ($this->handle !== null && $this->loadedModel !== $model) {
             $this->release();
         }
         if ($this->handle === null) {
-            $this->handle = $this->library->loadModel($model);
+            $this->handle = $this->ffi->loadModel($model);
             $this->loadedModel = $model;
         }
 
-        return $this->library;
+        return $this->ffi;
     }
 }

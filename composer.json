@@ -20,7 +20,8 @@
         "format": "pint",
         "format:check": "pint --test",
         "lint": "find src tests -name '*.php' -print0 | xargs -0 -r -n1 php -l",
-        "test": "phpunit"
+        "test": "phpunit",
+        "test:fast": "phpunit --exclude-testsuite memory"
     },
     "config": {
         "sort-packages": true
