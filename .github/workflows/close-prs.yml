@@ -13,6 +13,8 @@ permissions: {}
 
 jobs:
   close:
+    # Only the two split repos: never a fork, never a stray copy in the monorepo.
+    if: github.repository == 'sussurrante/whisper-php' || github.repository == 'sussurrante/whisper-laravel'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
@@ -25,5 +27,4 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           prefix="${REPO#sussurrante/whisper-}"
-          [ "$prefix" = "php" ] || [ "$prefix" = "laravel" ] || prefix=""
-          gh pr close "$PR" --repo "$REPO" --comment "Thanks, but this repository is a read-only split of \`${prefix:-the package}/\` in the monorepo and takes no PRs or issues. Please open this change against https://github.com/sussurrante/whisper (the code lives in \`${prefix:-<package>}/\`) and see https://github.com/sussurrante/whisper/blob/main/CONTRIBUTING.md."
+          gh pr close "$PR" --repo "$REPO" --comment "Thanks, but this repository is a read-only split of \`${prefix}/\` in the monorepo and takes no PRs or issues. Please open this change against https://github.com/sussurrante/whisper (the code lives in \`${prefix}/\`) and see https://github.com/sussurrante/whisper/blob/main/CONTRIBUTING.md."
