@@ -5,11 +5,17 @@
  * one JSONL line per case, unjudged. `cargo xtask conformance php` runs it and judges the output
  * with the comparator.
  *
- *   php driver.php --cases <dir> --fixtures <dir> --registry <registry.json> --out <file.jsonl>
+ *   php driver.php --cases <dir> --fixtures <dir> --out <file.jsonl> [--mirror <url> --cache-roots <dir>]
  *
- * Reads SUSSURRANTE_WHISPER_CORE_DIR (TEMPORARY until #42) and SUSSURRANTE_WHISPER_CACHE_DIR.
- * The driver translates a case into SDK calls, and the SDK's Transcript or exception back into an
- * envelope. Registry ID -> model file is a driver-side mapping until model management (#43).
+ * Reads SUSSURRANTE_WHISPER_CORE_DIR (TEMPORARY until #42) and SUSSURRANTE_WHISPER_CACHE_DIR (the
+ * fixture cache of `cargo xtask core fetch`, not the SDK's cache root).
+ * The driver translates a case into SDK calls, and the SDK's Transcript, result or exception back
+ * into an envelope. With `--mirror` (the fake mirror's URL) and `--cache-roots` it also runs the
+ * model-management cases: each op case gets the cache root `<cache-roots>/<case id>`, which the
+ * tooling prepared from `cache_before` and judges after the run, and HF_ENDPOINT is
+ * `<mirror>/case/<case id>`, so the mirror applies that case's faults. Transcription cases use the
+ * model cache `<cache-roots>/_shared`, filled through the SDK's own `models()->download()` from the
+ * same mirror: a registry ID goes through the SDK's resolution, never a path the driver builds.
  * A case it cannot run is a hard failure, never a silent skip.
  */
 
@@ -17,6 +23,7 @@ declare(strict_types=1);
 
 use Sussurrante\Whisper\Audio;
 use Sussurrante\Whisper\Exception\WhisperException;
+use Sussurrante\Whisper\Models\ModelStatus;
 use Sussurrante\Whisper\Whisper;
 
 require __DIR__ . '/../../vendor/autoload.php';
@@ -38,14 +45,18 @@ function readJson(string $path): array
     return json_decode($text, true, 512, JSON_THROW_ON_ERROR);
 }
 
-$args = getopt('', ['cases:', 'fixtures:', 'registry:', 'out:']);
-foreach (['cases', 'fixtures', 'registry', 'out'] as $k) {
+$args = getopt('', ['cases:', 'fixtures:', 'out:', 'mirror:', 'cache-roots:']);
+foreach (['cases', 'fixtures', 'out'] as $k) {
     if (! isset($args[$k]) || ! is_string($args[$k])) {
         fail("--$k is required");
     }
 }
 $cache = getenv('SUSSURRANTE_WHISPER_CACHE_DIR') ?: (getenv('HOME') . '/.cache/sussurrante-whisper');
-$registry = readJson($args['registry']);
+$mirror = isset($args['mirror']) ? rtrim((string) $args['mirror'], '/') : null;
+$cacheRoots = isset($args['cache-roots']) ? rtrim((string) $args['cache-roots'], '/') : null;
+if (($mirror === null) !== ($cacheRoots === null)) {
+    fail('--mirror and --cache-roots go together');
+}
 
 $files = [];
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($args['cases'], FilesystemIterator::SKIP_DOTS)) as $f) {
@@ -58,14 +69,61 @@ sort($files);
 /** One instance per external-decoder setting (the SDK's `ffmpeg` argument), one model loaded at a time. */
 $instances = [];
 $current = null;
-$whisperFor = function (string|false|null $ffmpeg) use (&$instances, &$current): Whisper {
+$whisperFor = function (string|false|null $ffmpeg) use (&$instances, &$current, $cacheRoots): Whisper {
     $key = json_encode($ffmpeg);
     if ($current !== null && $current !== $key) {
         $instances[$current]->release();
     }
     $current = $key;
 
-    return $instances[$key] ??= Whisper::create(adapter: 'ffi', coreDir: getenv('SUSSURRANTE_WHISPER_CORE_DIR') ?: null, ffmpeg: $ffmpeg);
+    return $instances[$key] ??= Whisper::create(adapter: 'ffi', cacheRoot: $cacheRoots === null ? null : "$cacheRoots/_shared", coreDir: getenv('SUSSURRANTE_WHISPER_CORE_DIR') ?: null, ffmpeg: $ffmpeg);
+};
+
+/** The shared cache holds a model only after the SDK downloaded it from the mirror. */
+$downloaded = [];
+$ensureModel = function (string $id) use (&$downloaded, $mirror, $cacheRoots): void {
+    if (isset($downloaded[$id])) {
+        return;
+    }
+    $mirror !== null || fail("model '$id' needs --mirror and --cache-roots: the SDK resolves a model ID from its cache");
+    Whisper::create(cacheRoot: "$cacheRoots/_shared", hfEndpoint: $mirror, offline: false)->models()->download($id);
+    $downloaded[$id] = true;
+};
+
+/**
+ * Runs one model-management op through the SDK and returns the wire's operation envelope
+ * (wire-format.md: `diag` null; list `{models}`, verify `{id, verified}`, the rest null).
+ *
+ * @return array<string, mixed>
+ */
+$runOperation = function (array $case) use ($mirror, $cacheRoots): array {
+    $id = $case['id'];
+    $env = array_replace(['HF_ENDPOINT' => "$mirror/case/$id", 'HF_HUB_OFFLINE' => false, 'HF_TOKEN' => false], $case['env'] ?? []);
+    $previous = [];
+    foreach ($env as $name => $value) {
+        $previous[$name] = getenv($name);
+        putenv($value === false ? $name : "$name=$value");
+    }
+    try {
+        $models = Whisper::create(cacheRoot: "$cacheRoots/$id")->models();
+        $model = $case['options']['model'] ?? null;
+        $result = match ($case['op']) {
+            'download' => $models->download($model),
+            'list' => ['models' => array_map(fn(ModelStatus $m) => $m->toArray(), $models->list())],
+            'verify' => $models->verify($model) ?? ['id' => $model, 'verified' => true],
+            'prune' => $models->prune(),
+            default => fail("case '$id': op '{$case['op']}' is not implemented in the PHP driver yet"),
+        };
+        $result = $case['op'] === 'prune' ? null : (is_array($result) ? $result : null);
+
+        return ['ok' => true, 'result' => $result, 'diag' => null];
+    } catch (WhisperException $e) {
+        return ['ok' => false, 'error' => ['code' => $e->category()->value, 'message' => $e->getMessage()]];
+    } finally {
+        foreach ($previous as $name => $value) {
+            putenv($value === false ? $name : "$name=$value");
+        }
+    }
 };
 
 /** Whether an external decoder can run: the case's own location, or `ffmpeg` on PATH. */
@@ -81,7 +139,6 @@ $decoderAvailable = function (string|false|null $location): bool {
 
     return false;
 };
-$verified = [];
 $lines = '';
 
 $emit = function (array $line) use (&$lines): void {
@@ -110,7 +167,12 @@ foreach ($files as $file) {
             }
         } elseif ($tag === 'no_external_decoder') {
             $ffmpeg ??= false;
-        } elseif (in_array($tag, ['adapter:process', 'network:mirror'], true)) {
+        } elseif ($tag === 'network:mirror') {
+            if ($mirror === null) {
+                $skip = ['skipped' => 'environment', 'reason' => 'no fake mirror was given (--mirror)'];
+                break;
+            }
+        } elseif ($tag === 'adapter:process') {
             $skip = ['skipped' => 'environment', 'reason' => "$tag is unmet in the PHP SDK's ffi adapter run"];
             break;
         } elseif (str_starts_with($tag, 'surface:')) {
@@ -125,8 +187,13 @@ foreach ($files as $file) {
 
         continue;
     }
-    if (($case['op'] ?? 'transcribe') !== 'transcribe') {
-        fail("case '$id': op '{$case['op']}' is not implemented in the PHP driver yet");
+    if (! array_key_exists('op', $case)) {
+        $case['op'] = 'transcribe';
+    }
+    if ($case['op'] !== 'transcribe') {
+        $emit($line($id, ['envelope' => $runOperation($case)]));
+
+        continue;
     }
     $input = $case['input'];
     if (! in_array($input['kind'], ['file', 'buffer'], true)) {
@@ -153,24 +220,10 @@ foreach ($files as $file) {
         // The SDK's timeout is in seconds (#19 Q8); the wire's is milliseconds.
         $options['timeout'] = $run['timeout_ms'] / 1000;
     }
-    $entry = null;
-    foreach ($registry['models'] as $m) {
-        if ($m['id'] === $modelId) {
-            $entry = $m;
-        }
-    }
-    $entry ?? fail("model '$modelId' is not in the registry");
-    $modelPath = $cache . '/models/' . $entry['source']['file'];
-    if (! isset($verified[$modelPath])) {
-        $actual = is_file($modelPath) ? hash_file('sha256', $modelPath) : 'missing';
-        if ($actual !== $entry['sha256']) {
-            fail("model '$modelId' at $modelPath has SHA-256 $actual, but the registry says {$entry['sha256']} (cargo xtask core fetch)");
-        }
-        $verified[$modelPath] = true;
-    }
+    $ensureModel($modelId);
 
     try {
-        $transcript = $whisperFor($ffmpeg)->transcribe($input['kind'] === 'buffer' ? Audio::bytes((string) file_get_contents($audio)) : $audio, ...($options + ['model' => $modelPath]));
+        $transcript = $whisperFor($ffmpeg)->transcribe($input['kind'] === 'buffer' ? Audio::bytes((string) file_get_contents($audio)) : $audio, ...($options + ['model' => $modelId]));
         $envelope = ['ok' => true, 'result' => $transcript->toArray(), 'diag' => $transcript->diagnostics];
     } catch (\Error $e) {
         // The driver's translation of a case option the SDK has no parameter for (ADR 0008: option

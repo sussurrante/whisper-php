@@ -13,6 +13,7 @@ use Sussurrante\Whisper\Exception\ModelException;
 use Sussurrante\Whisper\Exception\TranscriptionFailed;
 use Sussurrante\Whisper\Exception\WhisperException;
 use Sussurrante\Whisper\Tests\NativeCore;
+use Sussurrante\Whisper\Tests\Support\FakeMirror;
 use Sussurrante\Whisper\Whisper;
 
 final class TranscribeTest extends TestCase
@@ -103,13 +104,20 @@ final class TranscribeTest extends TestCase
         }
     }
 
-    public function test_no_model_at_all_is_invalid_options(): void
+    public function test_no_model_at_all_means_the_registry_default_which_loading_never_downloads(): void
     {
         self::requireNative();
-        $w = Whisper::create(adapter: 'ffi', coreDir: self::coreDir());
+        $empty = sys_get_temp_dir() . '/whisper-empty-' . bin2hex(random_bytes(4));
+        $w = Whisper::create(adapter: 'ffi', cacheRoot: $empty, coreDir: self::coreDir());
 
-        $this->expectException(InvalidUsage::class);
-        $w->transcribe(self::fixture('jfk.wav'));
+        try {
+            $w->transcribe(self::fixture('jfk.wav'));
+            $this->fail('expected ModelException');
+        } catch (ModelException $e) {
+            $this->assertSame(ErrorCategory::ModelMissing, $e->category());
+            $this->assertStringContainsString("download('base')", $e->getMessage());
+        }
+        $this->assertDirectoryDoesNotExist($empty);
     }
 
     public function test_a_core_side_option_error_is_invalid_usage(): void
@@ -258,6 +266,28 @@ final class TranscribeTest extends TestCase
             $this->fail('expected AudioException');
         } catch (AudioException $e) {
             $this->assertSame(ErrorCategory::AudioUnsupported, $e->category());
+        }
+    }
+
+    public function test_a_model_id_downloaded_through_the_mirror_transcribes_like_its_file(): void
+    {
+        self::requireNative();
+        $mirror = FakeMirror::start();
+        $cache = sys_get_temp_dir() . '/whisper-id-' . bin2hex(random_bytes(4));
+        try {
+            $whisper = Whisper::create(adapter: 'ffi', model: 'base', threads: 4, cacheRoot: $cache, coreDir: self::coreDir(), hfEndpoint: $mirror->url());
+            $whisper->models()->download('base');
+
+            $byId = $whisper->transcribe(self::fixture('jfk.wav'));
+
+            $byPath = $this->whisper()->transcribe(self::fixture('jfk.wav'));
+            $this->assertSame($byPath->toArray(), $byId->toArray());
+            $this->assertSame(1, count(glob("$cache/models/base/*.bin")));
+        } finally {
+            array_map('unlink', glob("$cache/models/base/*") ?: []);
+            @rmdir("$cache/models/base");
+            @rmdir("$cache/models");
+            @rmdir($cache);
         }
     }
 }

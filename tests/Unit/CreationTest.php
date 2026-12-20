@@ -45,20 +45,11 @@ final class CreationTest extends TestCase
         }
     }
 
-    public function test_create_follows_the_specs_argument_order_and_rejects_what_is_not_built_yet(): void
+    public function test_create_follows_the_specs_argument_order_then_the_connection_settings(): void
     {
         $names = array_map(fn(\ReflectionParameter $p) => $p->getName(), (new \ReflectionMethod(Whisper::class, 'create'))->getParameters());
-        $this->assertSame(['adapter', 'model', 'threads', 'timeout', 'cacheRoot', 'coreDir', 'ffmpeg', 'logger'], $names);
-
-        foreach (['cacheRoot' => '/c'] as $arg => $value) {
-            try {
-                Whisper::create(...[$arg => $value]);
-                $this->fail("expected InvalidUsage for $arg");
-            } catch (InvalidUsage $e) {
-                $this->assertSame(ErrorCategory::InvalidOptions, $e->category());
-                $this->assertStringContainsString('not implemented in this slice', $e->getMessage());
-            }
-        }
+        // #19 Q8's order, then #19 Q25's explicit overrides of HF_ENDPOINT, HF_TOKEN and HF_HUB_OFFLINE.
+        $this->assertSame(['adapter', 'model', 'threads', 'timeout', 'cacheRoot', 'coreDir', 'ffmpeg', 'logger', 'hfEndpoint', 'hfToken', 'offline'], $names);
     }
 
     public function test_transcribe_has_the_specs_signature(): void

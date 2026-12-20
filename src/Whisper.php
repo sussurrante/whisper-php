@@ -6,6 +6,8 @@ namespace Sussurrante\Whisper;
 
 use Sussurrante\Whisper\Adapter\FfiAdapter;
 use Sussurrante\Whisper\Exception\Failure;
+use Sussurrante\Whisper\Models\Models;
+use Sussurrante\Whisper\Models\Registry;
 
 /**
  * Local speech-to-text over the Native core. Thin slice (#34): the FFI adapter only, file
@@ -34,6 +36,7 @@ final class Whisper implements Transcriber
         private readonly ?float $timeout,
         private readonly ?string $coreDir,
         private readonly string|false|null $ffmpeg,
+        private readonly Models $models,
     ) {}
 
     /** A clone would share the model handle, and both objects would free it. */
@@ -57,6 +60,9 @@ final class Whisper implements Transcriber
         ?string $coreDir = null,
         string|false|null $ffmpeg = null,
         ?object $logger = null,
+        ?string $hfEndpoint = null,
+        ?string $hfToken = null,
+        ?bool $offline = null,
     ): self {
         if (! in_array($adapter, ['auto', 'ffi', 'process'], true)) {
             throw Failure::of(ErrorCategory::InvalidOptions, "unknown adapter '$adapter': expected auto, ffi or process");
@@ -67,13 +73,14 @@ final class Whisper implements Transcriber
         if ($ffmpeg === '') {
             throw Failure::of(ErrorCategory::InvalidOptions, "ffmpeg must be a path, false (off) or null (auto-detect), not ''");
         }
-        foreach (['cacheRoot' => $cacheRoot, 'logger' => $logger] as $name => $value) {
-            if ($value !== null) {
-                throw Failure::of(ErrorCategory::InvalidOptions, "$name is not implemented in this slice");
-            }
-        }
 
-        return new self($adapter, $model, $threads, $timeout, $coreDir, $ffmpeg);
+        return new self($adapter, $model, $threads, $timeout, $coreDir, $ffmpeg, new Models($cacheRoot, $hfEndpoint, $hfToken, $offline, $logger));
+    }
+
+    /** Model management: download, list, verify, prune (#19 Q13). */
+    public function models(): Models
+    {
+        return $this->models;
     }
 
     public function transcribe(
@@ -172,13 +179,7 @@ final class Whisper implements Transcriber
     private function load(?string $model): FfiAdapter
     {
         $this->loadMs = null;
-        $model ??= $this->model;
-        if ($model === null) {
-            throw Failure::of(ErrorCategory::InvalidOptions, 'no model: pass one to create() or transcribe() (the registry default arrives with model management)');
-        }
-        if (str_contains($model, "\0")) {
-            throw Failure::of(ErrorCategory::InvalidOptions, 'the model path contains a NUL byte');
-        }
+        $model = $this->resolveModel($model ?? $this->model);
         if ($this->ffi === null) {
             if ($this->adapter === 'process') {
                 throw Failure::of(ErrorCategory::AdapterUnavailable, 'the process adapter is not implemented yet (#44)');
@@ -200,5 +201,36 @@ final class Whisper implements Transcriber
         }
 
         return $this->ffi;
+    }
+
+    /**
+     * A model reference to the file to load (#14). Containing '/' it is a custom model path, left
+     * to the Native core. Otherwise it is a Model ID (none given: the registry's default): it
+     * must be in the registry, and its cached file must exist at the registry's size. Never
+     * downloads.
+     */
+    private function resolveModel(?string $reference): string
+    {
+        $registry = Registry::embedded();
+        $reference ??= $registry->default();
+        if (str_contains($reference, "\0")) {
+            throw Failure::of(ErrorCategory::InvalidOptions, 'the model reference contains a NUL byte');
+        }
+        if (str_contains($reference, '/')) {
+            return $reference;
+        }
+        $entry = $registry->require($reference);
+        if ($entry['kind'] !== 'transcription') {
+            throw Failure::of(ErrorCategory::InvalidOptions, "'$reference' is a {$entry['kind']} model, not a transcription model");
+        }
+        $path = $this->models->path($reference);
+        if (! is_file($path)) {
+            throw Failure::of(ErrorCategory::ModelMissing, "model '$reference' is not in the cache ({$this->models->cacheRoot()}): run \$whisper->models()->download('$reference')");
+        }
+        if (filesize($path) !== $entry['size']) {
+            throw Failure::of(ErrorCategory::ModelCorrupt, "$path is " . filesize($path) . " bytes, the registry says {$entry['size']}: remove it and run \$whisper->models()->download('$reference')");
+        }
+
+        return $path;
     }
 }
