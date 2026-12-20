@@ -6,6 +6,7 @@ namespace Sussurrante\Whisper;
 
 use Sussurrante\Whisper\Adapter\FfiAdapter;
 use Sussurrante\Whisper\Exception\Failure;
+use Sussurrante\Whisper\Models\CacheRoot;
 use Sussurrante\Whisper\Models\Models;
 use Sussurrante\Whisper\Models\Registry;
 
@@ -72,6 +73,9 @@ final class Whisper implements Transcriber
         }
         if ($ffmpeg === '') {
             throw Failure::of(ErrorCategory::InvalidOptions, "ffmpeg must be a path, false (off) or null (auto-detect), not ''");
+        }
+        if ($hfToken !== null && preg_match('~[\x00-\x20\x7f]~', $hfToken)) {
+            throw Failure::of(ErrorCategory::InvalidOptions, 'hfToken holds whitespace or a control character');
         }
 
         return new self($adapter, $model, $threads, $timeout, $coreDir, $ffmpeg, new Models($cacheRoot, $hfEndpoint, $hfToken, $offline, $logger));
@@ -224,7 +228,7 @@ final class Whisper implements Transcriber
             throw Failure::of(ErrorCategory::InvalidOptions, "'$reference' is a {$entry['kind']} model, not a transcription model");
         }
         $path = $this->models->path($reference);
-        if (! is_file($path)) {
+        if (! CacheRoot::isRegular($path)) {
             throw Failure::of(ErrorCategory::ModelMissing, "model '$reference' is not in the cache ({$this->models->cacheRoot()}): run \$whisper->models()->download('$reference')");
         }
         if (filesize($path) !== $entry['size']) {

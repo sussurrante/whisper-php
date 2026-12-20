@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Sussurrante\Whisper\Tests\Models;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sussurrante\Whisper\ErrorCategory;
 use Sussurrante\Whisper\Exception\InvalidUsage;
@@ -11,6 +12,7 @@ use Sussurrante\Whisper\Exception\ModelManagementException;
 use Sussurrante\Whisper\Models\Downloader;
 use Sussurrante\Whisper\Models\Registry;
 use Sussurrante\Whisper\Tests\Support\FakeMirror;
+use Sussurrante\Whisper\Tests\Support\StubServer;
 use Sussurrante\Whisper\Tests\Support\TempCache;
 use Sussurrante\Whisper\Whisper;
 
@@ -211,17 +213,8 @@ final class DownloadTest extends TestCase
         $this->tearDown();
         $this->setUp();
 
-        $port = random_int(20000, 40000);
-        $server = proc_open([PHP_BINARY, '-S', "127.0.0.1:$port", __DIR__ . '/../Support/redirector.php'], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, null, ['REDIRECT_TO' => $mirror->endpoint]);
-        try {
-            for ($i = 0; $i < 50 && ! @fsockopen('127.0.0.1', $port); $i++) {
-                usleep(100000);
-            }
-            $this->download("http://127.0.0.1:$port", ['hfToken' => 'secret']);
-        } finally {
-            proc_terminate($server);
-            proc_close($server);
-        }
+        $redirector = new StubServer(['STUB_MODE' => 'redirect-same', 'REDIRECT_TO' => $mirror->endpoint]);
+        $this->download($redirector->url, ['hfToken' => 'secret']);
         $gets = $this->gets($mirror, '');
         $this->assertFalse(end($gets)['auth'], 'the bearer token reached the redirect target');
         $this->assertContains($this->final(), $this->files());
@@ -261,13 +254,18 @@ final class DownloadTest extends TestCase
 
     public function test_two_concurrent_downloaders_the_second_waits_says_so_and_finds_the_file(): void
     {
-        $mirror = FakeMirror::start(['slowcase' => ['slow' => true]]);
+        $mirror = FakeMirror::start(['slowcase' => ['slow' => true]], slowChunk: 16384, slowDelayMs: 100);
         $procs = [];
         foreach ([0, 1] as $i) {
             $handle = proc_open([PHP_BINARY, __DIR__ . '/../Support/download_worker.php', $this->cache, $mirror->url('slowcase'), self::ID], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
             $procs[] = [$handle, $pipes];
             if ($i === 0) {
-                usleep(700000); // the first is well into its (slow) transfer
+                // The second worker starts only once the first holds the lock and has begun its transfer.
+                $part = "{$this->cache}/{$this->final()}.part";
+                for ($n = 0; $n < 200 && ! (is_file($part) && filesize($part) > 0); $n++) {
+                    usleep(50000);
+                }
+                $this->assertFileExists($part, 'the first downloader never started');
             }
         }
         $outputs = [];
@@ -303,5 +301,132 @@ final class DownloadTest extends TestCase
         // Exactly enough for the remainder (the .part's bytes are already on disk) is fine.
         (new Downloader($this->cache, $mirror->url(), null, false, null, fn() => (float) $remaining))->download($entry, null);
         $this->assertContains($this->final(), $this->files());
+    }
+
+    /** @return list<array{string, string}> */
+    public static function forbiddenRedirectTargets(): array
+    {
+        return [['file:///etc/hostname'], ['ftp://127.0.0.1/model.bin'], ['gopher://127.0.0.1/x'], ['php://filter/resource=/etc/hostname'], ['phar:///tmp/x.phar/model'], ['data:text/plain,hi']];
+    }
+
+    #[DataProvider('forbiddenRedirectTargets')]
+    public function test_a_redirect_to_anything_but_http_or_https_is_refused(string $target): void
+    {
+        $stub = new StubServer(['STUB_MODE' => 'redirect', 'REDIRECT_TO' => $target]);
+
+        try {
+            $this->download($stub->url);
+            $this->fail('expected download_failed');
+        } catch (ModelManagementException $e) {
+            $this->assertSame(ErrorCategory::DownloadFailed, $e->category());
+            $this->assertStringContainsString('scheme', $e->getMessage());
+        }
+        $this->assertNotContains($this->final(), $this->files());
+    }
+
+    public function test_an_endpoint_that_is_not_http_or_https_is_refused(): void
+    {
+        foreach (['file:///tmp', 'ftp://127.0.0.1', 'php://memory'] as $endpoint) {
+            try {
+                $this->download($endpoint);
+                $this->fail("expected download_failed for $endpoint");
+            } catch (ModelManagementException $e) {
+                $this->assertSame(ErrorCategory::DownloadFailed, $e->category());
+            }
+        }
+    }
+
+    public function test_https_to_http_is_a_downgrade_and_every_other_hop_between_http_and_https_is_not(): void
+    {
+        foreach ([['https://h/a', 'http://h/b', false], ['https://h/a', 'https://other/b', true], ['http://h/a', 'https://h/b', true], ['http://h/a', 'http://other/b', true], ['https://h/a', 'file:///x', false], ['https://h/a', 'HTTP://h/b', false]] as [$from, $to, $allowed]) {
+            try {
+                Downloader::assertHop($from, $to);
+                $this->assertTrue($allowed, "$from -> $to was allowed");
+            } catch (ModelManagementException $e) {
+                $this->assertFalse($allowed, "$from -> $to was refused");
+                $this->assertSame(ErrorCategory::DownloadFailed, $e->category());
+            }
+        }
+    }
+
+    public function test_a_drip_feed_is_cut_off_by_a_throughput_floor_and_keeps_its_part(): void
+    {
+        $mirror = FakeMirror::start(['drip' => ['slow' => true]], slowChunk: 4096, slowDelayMs: 100);
+        $entry = Registry::embedded()->require(self::ID);
+        $started = microtime(true);
+
+        try {
+            // 40 kB/s is all the mirror gives; the floor is 1 MB/s after a half-second grace.
+            (new Downloader($this->cache, $mirror->url('drip'), null, false, null, null, minBytesPerSecond: 1_000_000, graceSeconds: 0.5))->download($entry, null);
+            $this->fail('expected download_failed');
+        } catch (ModelManagementException $e) {
+            $this->assertSame(ErrorCategory::DownloadFailed, $e->category());
+            $this->assertStringContainsString('too slow', $e->getMessage());
+        }
+        $this->assertLessThan(5.0, microtime(true) - $started);
+        $this->assertFileExists("{$this->cache}/{$this->final()}.part");
+    }
+
+    public function test_more_bytes_than_the_registry_lists_discards_the_part_so_a_retry_is_not_stuck(): void
+    {
+        $stub = new StubServer(['STUB_MODE' => 'big', 'STUB_SIZE' => (string) FakeMirror::SIZE]);
+
+        try {
+            $this->download($stub->url);
+            $this->fail('expected verification_failed');
+        } catch (ModelManagementException $e) {
+            $this->assertSame(ErrorCategory::VerificationFailed, $e->category());
+        }
+        $this->assertSame([$this->lock()], $this->files());
+    }
+
+    public function test_a_206_that_starts_elsewhere_than_asked_is_download_failed(): void
+    {
+        $stub = new StubServer(['STUB_MODE' => 'badrange', 'STUB_SIZE' => (string) FakeMirror::SIZE]);
+        $this->seedPart(1000);
+
+        try {
+            $this->download($stub->url);
+            $this->fail('expected download_failed');
+        } catch (ModelManagementException $e) {
+            $this->assertSame(ErrorCategory::DownloadFailed, $e->category());
+        }
+        $this->assertSame(1000, filesize("{$this->cache}/{$this->final()}.part"));
+    }
+
+    public function test_a_part_larger_than_the_file_is_dropped_and_the_download_restarts(): void
+    {
+        $mirror = FakeMirror::start(['bigpart' => []]);
+        $this->seedPart(FakeMirror::SIZE);
+        file_put_contents("{$this->cache}/{$this->final()}.part", str_repeat('x', 10), FILE_APPEND);
+
+        $this->download($mirror->url('bigpart'));
+
+        $this->assertSame([null], array_column($this->gets($mirror, 'bigpart'), 'range'));
+        $this->assertSame(FakeMirror::SHA256, hash_file('sha256', "{$this->cache}/{$this->final()}"));
+    }
+
+    public function test_a_symlink_at_the_final_name_is_not_a_cache_entry(): void
+    {
+        $mirror = FakeMirror::start();
+        mkdir("{$this->cache}/models/" . self::ID, 0777, true);
+        $target = sys_get_temp_dir() . '/whisper-link-target-' . bin2hex(random_bytes(4));
+        file_put_contents($target, str_repeat('y', FakeMirror::SIZE));
+        symlink($target, "{$this->cache}/{$this->final()}");
+
+        try {
+            $this->download($mirror->url());
+        } finally {
+            unlink($target);
+        }
+
+        $this->assertFalse(is_link("{$this->cache}/{$this->final()}"));
+        $this->assertSame(FakeMirror::SHA256, hash_file('sha256', "{$this->cache}/{$this->final()}"));
+    }
+
+    public function test_a_token_with_a_line_break_is_invalid_options_never_a_forged_header(): void
+    {
+        $this->expectException(InvalidUsage::class);
+        Whisper::create(cacheRoot: $this->cache, hfToken: "abc\r\nX-Evil: 1");
     }
 }

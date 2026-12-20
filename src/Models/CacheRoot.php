@@ -53,4 +53,44 @@ final class CacheRoot
 
         return $dir;
     }
+
+    /** A regular file that is not a symlink: ADR 0003 has no symlinks, so one is no cache entry. */
+    public static function isRegular(string $path): bool
+    {
+        return ! is_link($path) && is_file($path);
+    }
+
+    /**
+     * The per-model exclusive flock(2) on `<dir>/<sha256>.lock` (the kernel drops it on process
+     * death; a leftover file is harmless). With `$create` the model directory is made first;
+     * without it a missing directory gives null. When the lock would block, `$onWait` is called
+     * once before waiting. The directory can vanish between creating it and opening the lock (a
+     * `prune()` removing empty directories), so that step is retried.
+     *
+     * @param  (callable(): void)|null  $onWait
+     * @return resource|null
+     */
+    public static function lock(string $root, string $id, string $sha256, bool $create, ?callable $onWait = null)
+    {
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            $dir = self::modelDir($root, $id, $create);
+            if (! is_dir($dir)) {
+                return null;
+            }
+            $path = "$dir/$sha256.lock";
+            $handle = @fopen($path, 'c');
+            if ($handle === false) {
+                continue;
+            }
+            if (! flock($handle, LOCK_EX | LOCK_NB)) {
+                $onWait === null || $onWait();
+                flock($handle, LOCK_EX);
+            }
+            if (is_dir($dir)) {
+                return $handle;
+            }
+            fclose($handle);
+        }
+        throw Failure::of(ErrorCategory::CacheUnusable, "cannot open the lock file in $root/models/$id: pass another cacheRoot to Whisper::create() or set " . self::ENV);
+    }
 }

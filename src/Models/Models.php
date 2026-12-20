@@ -65,7 +65,7 @@ final class Models
         $out = [];
         foreach (Registry::embedded()->all() as $id => $entry) {
             $file = "$root/models/$id/{$entry['sha256']}.bin";
-            $present = is_file($file) && filesize($file) === $entry['size'];
+            $present = CacheRoot::isRegular($file) && filesize($file) === $entry['size'];
             $out[] = new ModelStatus($id, $present ? ModelState::Present : ModelState::Missing, $present ? $file : null, $present ? $entry['size'] : null);
         }
         foreach ($this->entries($root) as $e) {
@@ -79,19 +79,31 @@ final class Models
 
     /**
      * Checks a cached model against its SHA-256 (a full re-hash, on demand; loading only checks
-     * the size). A file that fails is removed: the cache holds verified files only, and it can be
-     * downloaded again. An absent model is `model_missing`.
+     * the size), under the model's lock, so it waits for a download in progress instead of judging
+     * a half-written cache. A file that fails is removed: ADR 0003's invariant is that a file at
+     * its final name was verified, and a corrupt one would otherwise sit there looking verified
+     * (a download sees the right size and trusts it). The cache is re-downloadable, so removing
+     * is safe. An absent model is `model_missing`.
      */
     public function verify(string $id): void
     {
         $entry = Registry::embedded()->require($id);
-        $path = $this->path($id);
-        if (! is_file($path)) {
-            throw Failure::of(ErrorCategory::ModelMissing, "model '$id' is not in the cache: run \$whisper->models()->download('$id')");
-        }
-        if (filesize($path) !== $entry['size'] || hash_file('sha256', $path) !== $entry['sha256']) {
-            @unlink($path);
-            throw Failure::of(ErrorCategory::VerificationFailed, "model '$id' does not match its SHA-256: the file was removed, download it again");
+        $root = $this->cacheRoot();
+        $lock = CacheRoot::lock($root, $id, $entry['sha256'], create: false);
+        try {
+            $path = $this->path($id);
+            if ($lock === null || ! CacheRoot::isRegular($path)) {
+                throw Failure::of(ErrorCategory::ModelMissing, "model '$id' is not in the cache: run \$whisper->models()->download('$id')");
+            }
+            if (filesize($path) !== $entry['size'] || hash_file('sha256', $path) !== $entry['sha256']) {
+                @unlink($path);
+                throw Failure::of(ErrorCategory::VerificationFailed, "model '$id' does not match its SHA-256: the file was removed, download it again");
+            }
+        } finally {
+            if ($lock !== null) {
+                flock($lock, LOCK_UN);
+                fclose($lock);
+            }
         }
     }
 
@@ -105,19 +117,52 @@ final class Models
     public function prune(): array
     {
         $root = $this->existingRoot();
+        $registry = Registry::embedded();
         $removed = [];
         foreach ($this->entries($root) as $e) {
-            if ($e['stale'] && @unlink($e['path'])) {
-                $removed[] = substr($e['path'], strlen($root) + 1);
+            if (! $e['stale']) {
+                continue;
+            }
+            $current = $registry->find($e['id']);
+            $ownsCurrentName = $current !== null && str_ends_with($e['path'], "/{$current['sha256']}.bin");
+            if (! $ownsCurrentName) {
+                // A stale hash or a removed ID: no downloader works on it.
+                @unlink($e['path']) && $removed[] = substr($e['path'], strlen($root) + 1);
+
+                continue;
+            }
+            // A current name of the wrong size: re-check it under the model's lock.
+            $lock = CacheRoot::lock($root, $e['id'], $current['sha256'], create: false);
+            try {
+                if ($lock !== null && CacheRoot::isRegular($e['path']) && filesize($e['path']) !== $current['size'] && @unlink($e['path'])) {
+                    $removed[] = substr($e['path'], strlen($root) + 1);
+                }
+            } finally {
+                if ($lock !== null) {
+                    flock($lock, LOCK_UN);
+                    fclose($lock);
+                }
             }
         }
-        foreach (glob("$root/models/*", GLOB_ONLYDIR) ?: [] as $dir) {
-            if (! is_link($dir) && count(scandir($dir) ?: []) === 2) {
-                @rmdir($dir);
-            }
+        // rmdir only succeeds on an empty directory; a downloader's mkdir-then-lock is retried.
+        foreach ($this->subdirectories("$root/models") as $dir) {
+            @rmdir($dir);
         }
 
         return $removed;
+    }
+
+    /** Real subdirectories of `$dir` (symlinks excluded), sorted; scandir, so no pattern characters in a path matter. @return list<string> */
+    private function subdirectories(string $dir): array
+    {
+        $out = [];
+        foreach (is_dir($dir) ? (scandir($dir) ?: []) : [] as $name) {
+            if ($name !== '.' && $name !== '..' && ! is_link("$dir/$name") && is_dir("$dir/$name")) {
+                $out[] = "$dir/$name";
+            }
+        }
+
+        return $out;
     }
 
     private function existingRoot(): string
@@ -140,12 +185,7 @@ final class Models
     {
         $registry = Registry::embedded();
         $out = [];
-        $dirs = glob("$root/models/*", GLOB_ONLYDIR) ?: [];
-        sort($dirs);
-        foreach ($dirs as $dir) {
-            if (is_link($dir)) {
-                continue;
-            }
+        foreach ($this->subdirectories("$root/models") as $dir) {
             $id = basename($dir);
             $current = $registry->find($id);
             $files = scandir($dir) ?: [];
@@ -154,7 +194,7 @@ final class Models
                     continue;
                 }
                 $path = "$dir/$name";
-                if (is_link($path) || ! is_file($path)) {
+                if (! CacheRoot::isRegular($path)) {
                     continue;
                 }
                 $isCurrent = $current !== null && $current['sha256'] === $m[1];

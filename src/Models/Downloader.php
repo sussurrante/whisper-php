@@ -28,6 +28,9 @@ final class Downloader
         private readonly ?object $logger,
         /** Test seam for `insufficient_disk_space`, which can't be triggered for real (#12 Q10): free bytes for a directory. */
         private readonly ?\Closure $freeSpace = null,
+        /** A transfer slower than this, once `graceSeconds` have passed, is cut off (`timeout` only bounds inactivity, so a drip would never end). */
+        private readonly int $minBytesPerSecond = 8192,
+        private readonly float $graceSeconds = 30.0,
     ) {}
 
     /**
@@ -45,14 +48,15 @@ final class Downloader
         if ($this->isOffline()) {
             throw Failure::of(ErrorCategory::Offline, "model '$id' is not in the cache and HF_HUB_OFFLINE is set: download it while online");
         }
-        CacheRoot::modelDir($this->root, $id, create: true);
-        $lock = $this->lock($dir, $entry);
+        $lock = CacheRoot::lock($this->root, $id, $entry['sha256'], create: true, onWait: fn() => $this->say("model '$id' is being downloaded by another process: waiting for it"));
         try {
             // A second downloader that waited finds the file the first one left.
             if ($this->isPresent($final, $entry)) {
                 return;
             }
-            @unlink($final); // present under the final name but the wrong size: never trusted
+            if (file_exists($final) || is_link($final)) {
+                @unlink($final); // under the final name but the wrong size, or a symlink: never trusted
+            }
             $this->fetch($entry, $dir, $final, $onProgress);
         } finally {
             flock($lock, LOCK_UN);
@@ -63,7 +67,7 @@ final class Downloader
     /** @param  Entry  $entry */
     private function isPresent(string $final, array $entry): bool
     {
-        return is_file($final) && filesize($final) === $entry['size'];
+        return CacheRoot::isRegular($final) && filesize($final) === $entry['size'];
     }
 
     private function isOffline(): bool
@@ -74,28 +78,6 @@ final class Downloader
         $env = getenv('HF_HUB_OFFLINE');
 
         return is_string($env) && in_array(strtolower($env), ['1', 'on', 'yes', 'true'], true);
-    }
-
-    /**
-     * An exclusive flock(2) on `<sha256>.lock`, held for the whole download. When it would block
-     * the wait is announced first.
-     *
-     * @param  Entry  $entry
-     * @return resource
-     */
-    private function lock(string $dir, array $entry)
-    {
-        $path = "$dir/{$entry['sha256']}.lock";
-        $handle = @fopen($path, 'c');
-        if ($handle === false) {
-            throw Failure::of(ErrorCategory::CacheUnusable, "cannot open the lock file $path: pass another cacheRoot to Whisper::create() or set " . CacheRoot::ENV);
-        }
-        if (! flock($handle, LOCK_EX | LOCK_NB)) {
-            $this->say("model '{$entry['id']}' is being downloaded by another process: waiting for it");
-            flock($handle, LOCK_EX);
-        }
-
-        return $handle;
     }
 
     private function say(string $message): void
@@ -113,6 +95,9 @@ final class Downloader
     {
         $size = $entry['size'];
         $part = "$final.part";
+        if (is_link($part)) {
+            @unlink($part);
+        }
         $have = is_file($part) ? (int) filesize($part) : 0;
         if ($have > $size) {
             @unlink($part);
@@ -147,7 +132,9 @@ final class Downloader
                 throw Failure::of(ErrorCategory::CacheUnusable, "cannot write $part: pass another cacheRoot to Whisper::create() or set " . CacheRoot::ENV);
             }
             try {
-                $this->copy($body, $out, $hash, $have, $size, $entry['id'], $onProgress);
+                $this->copy($body, $out, $hash, $have, $size, $entry['id'], $onProgress, $part);
+                fflush($out);
+                function_exists('fsync') && fsync($out); // durable before the rename names it verified
             } finally {
                 fclose($body);
                 fclose($out);
@@ -173,8 +160,10 @@ final class Downloader
      * @param  resource  $out
      * @param  (callable(int, ?int): void)|null  $onProgress
      */
-    private function copy($body, $out, \HashContext $hash, int $have, int $size, string $id, ?callable $onProgress): void
+    private function copy($body, $out, \HashContext $hash, int $have, int $size, string $id, ?callable $onProgress, string $partPath): void
     {
+        $began = hrtime(true);
+        $received = 0;
         while (! feof($body)) {
             $chunk = fread($body, self::CHUNK);
             if ($chunk === false || $chunk === '') {
@@ -184,6 +173,8 @@ final class Downloader
                 throw Failure::of(ErrorCategory::DownloadFailed, "the connection for '$id' failed after $have of $size bytes; the partial file is kept and the next download resumes it");
             }
             if ($have + strlen($chunk) > $size) {
+                // Not resumable: the next try would meet the same too-long body. Start clean.
+                @unlink($partPath);
                 throw Failure::of(ErrorCategory::VerificationFailed, "the server sent more than the {$size} bytes the registry lists for '$id'");
             }
             if (fwrite($out, $chunk) !== strlen($chunk)) {
@@ -191,6 +182,11 @@ final class Downloader
             }
             hash_update($hash, $chunk);
             $have += strlen($chunk);
+            $received += strlen($chunk);
+            $elapsed = (hrtime(true) - $began) / 1e9;
+            if ($elapsed > $this->graceSeconds && $received / $elapsed < $this->minBytesPerSecond) {
+                throw Failure::of(ErrorCategory::DownloadFailed, sprintf("the transfer of '%s' is too slow (%d bytes in %.0f s, below %d bytes/s): the partial file is kept and the next download resumes it", $id, $received, $elapsed, $this->minBytesPerSecond));
+            }
             $onProgress === null || $onProgress($have, $size);
         }
         if ($have < $size) {
@@ -211,8 +207,14 @@ final class Downloader
     private function token(): ?string
     {
         $token = $this->hfToken ?? getenv('HF_TOKEN');
+        if (! is_string($token) || $token === '') {
+            return null;
+        }
+        if (preg_match('~[\x00-\x20\x7f]~', $token)) {
+            throw Failure::of(ErrorCategory::InvalidOptions, 'the Hugging Face token holds whitespace or a control character');
+        }
 
-        return is_string($token) && $token !== '' ? $token : null;
+        return $token;
     }
 
     private static function origin(string $url): string
@@ -231,6 +233,7 @@ final class Downloader
      */
     private function open(string $url, int $from): array
     {
+        self::assertHop($url, $url);
         $home = self::origin($url);
         $token = $this->token();
         for ($hops = 0; $hops <= self::MAX_REDIRECTS; $hops++) {
@@ -246,14 +249,22 @@ final class Downloader
                 'ignore_errors' => true, 'protocol_version' => 1.1, 'timeout' => 30,
             ]]);
             $body = @fopen($url, 'rb', false, $context);
-            $raw = function_exists('http_get_last_response_headers') ? http_get_last_response_headers() : ($http_response_header ?? null);
-            if ($body === false || ! is_array($raw) || $raw === []) {
-                throw Failure::of(ErrorCategory::DownloadFailed, "cannot reach " . self::redact($url));
+            if ($body === false) {
+                throw Failure::of(ErrorCategory::DownloadFailed, 'cannot reach ' . self::redact($url));
+            }
+            // The headers of THIS hop's stream, never a global left over from an earlier one.
+            $meta = stream_get_meta_data($body);
+            $raw = $meta['wrapper_type'] === 'http' && is_array($meta['wrapper_data'] ?? null) ? $meta['wrapper_data'] : [];
+            if ($raw === []) {
+                fclose($body);
+                throw Failure::of(ErrorCategory::DownloadFailed, 'no HTTP response from ' . self::redact($url));
             }
             [$status, $parsed] = self::parseHead($raw);
             if ($status >= 300 && $status < 400 && isset($parsed['location'])) {
                 fclose($body);
-                $url = self::resolve($url, $parsed['location']);
+                $next = self::resolve($url, $parsed['location']);
+                self::assertHop($url, $next);
+                $url = $next;
 
                 continue;
             }
@@ -266,6 +277,24 @@ final class Downloader
         }
 
         throw Failure::of(ErrorCategory::DownloadFailed, 'too many redirects for ' . self::redact($url));
+    }
+
+    /**
+     * Only http and https are fetched, at the endpoint and at every redirect hop, and a hop never
+     * goes from https to http: PHP's stream wrapper would open file://, php://, phar:// and the
+     * rest as happily, and a downgrade would hand the model over in plaintext.
+     *
+     * @internal
+     */
+    public static function assertHop(string $from, string $to): void
+    {
+        $scheme = strtolower((string) parse_url($to, PHP_URL_SCHEME));
+        if (! in_array($scheme, ['http', 'https'], true)) {
+            throw Failure::of(ErrorCategory::DownloadFailed, "refusing to fetch a model over the scheme '" . $scheme . "': only http and https are used");
+        }
+        if (strtolower((string) parse_url($from, PHP_URL_SCHEME)) === 'https' && $scheme === 'http') {
+            throw Failure::of(ErrorCategory::DownloadFailed, 'refusing a redirect from https to http: ' . self::redact($from) . ' -> ' . self::redact($to));
+        }
     }
 
     /**
@@ -291,7 +320,7 @@ final class Downloader
 
     private static function resolve(string $base, string $location): string
     {
-        if (preg_match('~^[a-z][a-z0-9+.-]*://~i', $location)) {
+        if (preg_match('~^[a-z][a-z0-9+.-]*:~i', $location)) {
             return $location;
         }
         $p = parse_url($base);

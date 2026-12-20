@@ -165,4 +165,72 @@ final class ManageTest extends TestCase
         $this->expectException(ModelManagementException::class);
         $this->whisper()->models()->list();
     }
+
+    public function test_a_cache_root_with_glob_metacharacters_is_listed_and_pruned(): void
+    {
+        $this->cache .= '/my[cache]*?';
+        $zeros = str_repeat('0', 64);
+        $this->put("models/removed-id/$zeros.bin");
+
+        $stale = array_filter($this->whisper()->models()->list(), fn($m) => $m->state === ModelState::Stale);
+        $this->assertSame(['removed-id'], array_map(fn($m) => $m->id, array_values($stale)));
+        $this->assertSame(["models/removed-id/$zeros.bin"], $this->whisper()->models()->prune());
+    }
+
+    public function test_a_symlink_is_not_a_cache_entry_for_list_or_prune(): void
+    {
+        $target = sys_get_temp_dir() . '/whisper-link-' . bin2hex(random_bytes(4));
+        file_put_contents($target, str_repeat('y', FakeMirror::SIZE));
+        mkdir("{$this->cache}/models/" . self::ID, 0777, true);
+        symlink($target, "{$this->cache}/models/" . self::ID . '/' . FakeMirror::SHA256 . '.bin');
+        try {
+            $this->assertSame([], $this->states());
+            $this->assertSame([], $this->whisper()->models()->prune());
+            $this->assertFileExists($target, 'prune followed a symlink');
+        } finally {
+            unlink($target);
+        }
+    }
+
+    /** Starts a slow download in another process and returns once it holds the lock and has written bytes. */
+    private function startSlowDownload(FakeMirror $mirror): array
+    {
+        $handle = proc_open([PHP_BINARY, __DIR__ . '/../Support/download_worker.php', $this->cache, $mirror->url('slowcase'), self::ID], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $part = "{$this->cache}/models/" . self::ID . '/' . FakeMirror::SHA256 . '.bin.part';
+        for ($n = 0; $n < 200 && ! (is_file($part) && filesize($part) > 0); $n++) {
+            usleep(50000);
+        }
+        $this->assertFileExists($part, 'the download never started');
+
+        return [$handle, $pipes];
+    }
+
+    private function finish(array $worker): void
+    {
+        [$handle, $pipes] = $worker;
+        $out = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+        $this->assertSame(0, proc_close($handle), $out);
+    }
+
+    public function test_verify_during_a_download_waits_for_it_instead_of_reporting_the_model_missing(): void
+    {
+        $mirror = FakeMirror::start(['slowcase' => ['slow' => true]], slowChunk: 32768, slowDelayMs: 100);
+        $worker = $this->startSlowDownload($mirror);
+
+        $this->whisper()->models()->verify(self::ID); // blocks on the per-model lock, then finds the verified file
+
+        $this->finish($worker);
+        $this->assertSame(FakeMirror::SHA256, hash_file('sha256', $this->whisper()->models()->path(self::ID)));
+    }
+
+    public function test_prune_during_a_download_leaves_its_part_and_lock_and_the_download_completes(): void
+    {
+        $mirror = FakeMirror::start(['slowcase' => ['slow' => true]], slowChunk: 32768, slowDelayMs: 100);
+        $worker = $this->startSlowDownload($mirror);
+
+        $this->assertSame([], $this->whisper()->models()->prune());
+
+        $this->finish($worker);
+        $this->assertSame(FakeMirror::SHA256, hash_file('sha256', $this->whisper()->models()->path(self::ID)));
+    }
 }
