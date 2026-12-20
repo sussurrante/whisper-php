@@ -33,13 +33,14 @@ final class Whisper implements Transcriber
         private readonly ?int $threads,
         private readonly ?float $timeout,
         private readonly ?string $coreDir,
+        private readonly string|false|null $ffmpeg,
     ) {}
 
     /** A clone would share the model handle, and both objects would free it. */
     private function __clone() {}
 
     /**
-     * The argument order is #19 Q8's. Not built in this slice: `cacheRoot`, `ffmpeg`
+     * The argument order is #19 Q8's. Not built in this slice: `cacheRoot`
      * and `logger` are accepted as null and raise InvalidUsage when set. `adapter: 'process'`
      * is accepted and fails with `adapter_unavailable` when first used (#44).
      *
@@ -60,13 +61,16 @@ final class Whisper implements Transcriber
         if (! in_array($adapter, ['auto', 'ffi', 'process'], true)) {
             throw Failure::of(ErrorCategory::InvalidOptions, "unknown adapter '$adapter': expected auto, ffi or process");
         }
-        foreach (['cacheRoot' => $cacheRoot, 'ffmpeg' => $ffmpeg, 'logger' => $logger] as $name => $value) {
+        if ($ffmpeg === '') {
+            throw Failure::of(ErrorCategory::InvalidOptions, "ffmpeg must be a path, false (off) or null (auto-detect), not ''");
+        }
+        foreach (['cacheRoot' => $cacheRoot, 'logger' => $logger] as $name => $value) {
             if ($value !== null) {
                 throw Failure::of(ErrorCategory::InvalidOptions, "$name is not implemented in this slice");
             }
         }
 
-        return new self($adapter, $model, $threads, $timeout, $coreDir);
+        return new self($adapter, $model, $threads, $timeout, $coreDir, $ffmpeg);
     }
 
     public function transcribe(
@@ -79,7 +83,7 @@ final class Whisper implements Transcriber
     ): Transcript {
         $started = hrtime(true);
         $timeout ??= $this->timeout;
-        $path = is_string($audio) ? Audio::file($audio)->path : $audio->path;
+        $audio = is_string($audio) ? Audio::file($audio) : $audio;
         $options = array_filter([
             'language' => $language,
             'prompt' => $prompt,
@@ -89,6 +93,10 @@ final class Whisper implements Transcriber
         $total = $timeout === null ? null : self::milliseconds($timeout);
         $ffi = $this->load($model);
         $run = [];
+        // `external_decoder`: a path, false (off) or absent (auto-detect), as the wire has it.
+        if ($this->ffmpeg !== null) {
+            $run['external_decoder'] = $this->ffmpeg;
+        }
         if ($total !== null) {
             // Hand-off (wire-format.md): the core gets the time that remains, so a lazy model load
             // inside this call counts against the Timeout. A non-positive Timeout goes through
@@ -99,12 +107,11 @@ final class Whisper implements Transcriber
             }
             $run['timeout_ms'] = $remaining;
         }
-        $envelope = $ffi->transcribeFile(
-            $this->handle,
-            $path,
-            $options === [] ? '{}' : json_encode($options, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
-            $run === [] ? '{}' : json_encode($run, JSON_THROW_ON_ERROR),
-        );
+        $optionsJson = $options === [] ? '{}' : json_encode($options, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+        $runJson = $run === [] ? '{}' : json_encode($run, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+        $envelope = $audio->bytes !== null
+            ? $ffi->transcribeBuffer($this->handle, $audio->bytes, $optionsJson, $runJson)
+            : $ffi->transcribeFile($this->handle, (string) $audio->path, $optionsJson, $runJson);
         if (($envelope['ok'] ?? false) !== true) {
             throw Failure::fromWire($envelope['error'] ?? null);
         }

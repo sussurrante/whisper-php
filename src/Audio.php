@@ -6,10 +6,16 @@ namespace Sussurrante\Whisper;
 
 use Sussurrante\Whisper\Exception\Failure;
 
-/** An audio input. Only files in this slice. */
+/**
+ * An audio input: a file (`Audio::file()`) or bytes held in memory (`Audio::bytes()`), both
+ * recognised by content. The samples input is not public in v1 (#19 Q9).
+ */
 final readonly class Audio
 {
-    private function __construct(public string $path) {}
+    private function __construct(
+        public ?string $path,
+        public ?string $bytes,
+    ) {}
 
     public static function file(string $path): self
     {
@@ -17,6 +23,12 @@ final readonly class Audio
             throw Failure::of(ErrorCategory::InvalidOptions, 'the audio path contains a NUL byte');
         }
 
-        return new self($path);
+        return new self($path, null);
+    }
+
+    /** A whole audio file held in memory; the Native core reads it from the buffer, nothing is spooled. */
+    public static function bytes(string $data): self
+    {
+        return new self(null, $data);
     }
 }

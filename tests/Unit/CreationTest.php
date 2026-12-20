@@ -50,7 +50,7 @@ final class CreationTest extends TestCase
         $names = array_map(fn(\ReflectionParameter $p) => $p->getName(), (new \ReflectionMethod(Whisper::class, 'create'))->getParameters());
         $this->assertSame(['adapter', 'model', 'threads', 'timeout', 'cacheRoot', 'coreDir', 'ffmpeg', 'logger'], $names);
 
-        foreach (['cacheRoot' => '/c', 'ffmpeg' => false] as $arg => $value) {
+        foreach (['cacheRoot' => '/c'] as $arg => $value) {
             try {
                 Whisper::create(...[$arg => $value]);
                 $this->fail("expected InvalidUsage for $arg");
@@ -107,5 +107,20 @@ final class CreationTest extends TestCase
                 $this->assertSame(ErrorCategory::InvalidOptions, $e->category());
             }
         }
+    }
+
+    public function test_audio_bytes_holds_the_buffer_and_has_no_path(): void
+    {
+        $audio = Audio::bytes("RIFF\0\0data");
+
+        $this->assertSame("RIFF\0\0data", $audio->bytes);
+        $this->assertNull($audio->path);
+        $this->assertNull(Audio::file('/a.wav')->bytes);
+    }
+
+    public function test_ffmpeg_is_validated_when_the_instance_is_created(): void
+    {
+        $this->expectException(InvalidUsage::class);
+        Whisper::create(ffmpeg: '');
     }
 }

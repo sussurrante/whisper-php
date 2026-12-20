@@ -21,11 +21,15 @@ final class FfiAdapter
 
     private const CDEF = <<<'C'
         typedef unsigned long uintptr_t;
+        typedef unsigned long size_t;
         typedef struct wsp_model wsp_model;
         char *wsp_info(void);
         wsp_model *wsp_model_load(const char *path, char **error_envelope);
         char *wsp_transcribe_file_run(wsp_model *model, const char *path, const char *options_json,
                                       const char *run_json, int (*abort)(void *), void *user_data);
+        char *wsp_transcribe_buffer(wsp_model *model, const char *data, size_t len,
+                                    const char *options_json, const char *run_json,
+                                    int (*abort)(void *), void *user_data);
         void wsp_model_free(wsp_model *model);
         void wsp_string_free(char *s);
         C;
@@ -95,6 +99,13 @@ final class FfiAdapter
         // No abort callback and no user_data yet: the abort surface is not declared (#36 added
         // the hook; wiring it is a later ticket).
         return $this->decode($this->take($this->ffi->wsp_transcribe_file_run($model, $path, $optionsJson, $runJson, null, null)));
+    }
+
+    /** @return array<string, mixed> The decoded envelope */
+    public function transcribeBuffer(\FFI\CData $model, string $bytes, string $optionsJson, string $runJson = '{}'): array
+    {
+        // The PHP string's own buffer is passed with its length: no copy, embedded NULs are fine.
+        return $this->decode($this->take($this->ffi->wsp_transcribe_buffer($model, $bytes, strlen($bytes), $optionsJson, $runJson, null, null)));
     }
 
     /** Copies a returned C string into PHP and frees it through the ABI. */

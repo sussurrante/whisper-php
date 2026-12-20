@@ -15,6 +15,7 @@
 
 declare(strict_types=1);
 
+use Sussurrante\Whisper\Audio;
 use Sussurrante\Whisper\Exception\WhisperException;
 use Sussurrante\Whisper\Whisper;
 
@@ -54,7 +55,32 @@ foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($args['cas
 }
 sort($files);
 
-$whisper = Whisper::create(adapter: 'ffi', coreDir: getenv('SUSSURRANTE_WHISPER_CORE_DIR') ?: null);
+/** One instance per external-decoder setting (the SDK's `ffmpeg` argument), one model loaded at a time. */
+$instances = [];
+$current = null;
+$whisperFor = function (string|false|null $ffmpeg) use (&$instances, &$current): Whisper {
+    $key = json_encode($ffmpeg);
+    if ($current !== null && $current !== $key) {
+        $instances[$current]->release();
+    }
+    $current = $key;
+
+    return $instances[$key] ??= Whisper::create(adapter: 'ffi', coreDir: getenv('SUSSURRANTE_WHISPER_CORE_DIR') ?: null, ffmpeg: $ffmpeg);
+};
+
+/** Whether an external decoder can run: the case's own location, or `ffmpeg` on PATH. */
+$decoderAvailable = function (string|false|null $location): bool {
+    if (is_string($location)) {
+        return is_executable($location);
+    }
+    foreach (explode(PATH_SEPARATOR, (string) getenv('PATH')) as $dir) {
+        if ($dir !== '' && is_executable($dir . '/ffmpeg')) {
+            return true;
+        }
+    }
+
+    return false;
+};
 $verified = [];
 $lines = '';
 
@@ -67,14 +93,30 @@ foreach ($files as $file) {
     $case = readJson($file);
     $id = $case['id'];
     $skip = null;
+    $run = $case['run'] ?? [];
+    foreach (array_keys($run) as $key) {
+        if (! in_array($key, ['timeout_ms', 'external_decoder'], true)) {
+            fail("case '$id': run parameter '$key' is not implemented in the PHP driver yet");
+        }
+    }
+    // The wire's `external_decoder`: a path, false (off) or absent (auto). A case that requires
+    // `no_external_decoder` runs with it off, whatever is installed (conformance.md).
+    $ffmpeg = array_key_exists('external_decoder', $run) ? $run['external_decoder'] : null;
     foreach ($case['requires'] ?? [] as $tag) {
-        if (in_array($tag, ['external_decoder', 'adapter:process', 'network:mirror'], true)) {
+        if ($tag === 'external_decoder') {
+            if (! $decoderAvailable($ffmpeg)) {
+                $skip = ['skipped' => 'environment', 'reason' => 'no external decoder (ffmpeg) is installed'];
+                break;
+            }
+        } elseif ($tag === 'no_external_decoder') {
+            $ffmpeg ??= false;
+        } elseif (in_array($tag, ['adapter:process', 'network:mirror'], true)) {
             $skip = ['skipped' => 'environment', 'reason' => "$tag is unmet in the PHP SDK's ffi adapter run"];
             break;
         } elseif (str_starts_with($tag, 'surface:')) {
             $skip = ['skipped' => 'not_applicable', 'reason' => "the PHP SDK does not declare $tag"];
             break;
-        } elseif (! in_array($tag, ['no_external_decoder', 'adapter:ffi'], true)) {
+        } elseif ($tag !== 'adapter:ffi') {
             fail("case '$id': unknown requirement '$tag'");
         }
     }
@@ -86,14 +128,9 @@ foreach ($files as $file) {
     if (($case['op'] ?? 'transcribe') !== 'transcribe') {
         fail("case '$id': op '{$case['op']}' is not implemented in the PHP driver yet");
     }
-    $run = $case['run'] ?? [];
-    foreach (array_keys($run) as $key) {
-        if ($key !== 'timeout_ms') {
-            fail("case '$id': run parameter '$key' is not implemented in the PHP driver yet");
-        }
-    }
     $input = $case['input'];
-    if ($input['kind'] !== 'file') {
+    if (! in_array($input['kind'], ['file', 'buffer'], true)) {
+        // `samples` carries surface:samples and is reported not_applicable above.
         fail("case '$id': input kind '{$input['kind']}' is not implemented in the PHP driver yet");
     }
     if (isset($input['fixture'])) {
@@ -133,7 +170,7 @@ foreach ($files as $file) {
     }
 
     try {
-        $transcript = $whisper->transcribe($audio, ...($options + ['model' => $modelPath]));
+        $transcript = $whisperFor($ffmpeg)->transcribe($input['kind'] === 'buffer' ? Audio::bytes((string) file_get_contents($audio)) : $audio, ...($options + ['model' => $modelPath]));
         $envelope = ['ok' => true, 'result' => $transcript->toArray(), 'diag' => $transcript->diagnostics];
     } catch (\Error $e) {
         // The driver's translation of a case option the SDK has no parameter for (ADR 0008: option

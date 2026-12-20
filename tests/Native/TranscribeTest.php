@@ -185,4 +185,57 @@ final class TranscribeTest extends TestCase
             $keys,
         );
     }
+
+    public function test_a_buffer_gives_the_same_transcript_as_the_file(): void
+    {
+        $w = $this->whisper();
+        $path = self::fixture('jfk.wav');
+
+        $this->assertEquals(
+            $w->transcribe($path)->toArray(),
+            $w->transcribe(Audio::bytes((string) file_get_contents($path)))->toArray(),
+        );
+    }
+
+    public function test_a_zero_length_wav_buffer_is_an_empty_transcript(): void
+    {
+        $t = $this->whisper()->transcribe(Audio::bytes((string) file_get_contents(self::fixture('zero_length.wav'))));
+
+        $this->assertSame('', $t->text);
+        $this->assertSame([], $t->segments);
+    }
+
+    public function test_a_buffer_of_junk_is_audio_unsupported_with_the_external_decoder_off(): void
+    {
+        self::requireNative();
+        $w = Whisper::create(adapter: 'ffi', model: self::modelPath(), coreDir: self::coreDir(), ffmpeg: false);
+
+        try {
+            $w->transcribe(Audio::bytes('this is not audio at all'));
+            $this->fail('expected AudioException');
+        } catch (AudioException $e) {
+            $this->assertSame(ErrorCategory::AudioUnsupported, $e->category());
+        }
+    }
+
+    public function test_a_missing_external_decoder_binary_is_decoder_failed(): void
+    {
+        self::requireNative();
+        $w = Whisper::create(adapter: 'ffi', model: self::modelPath(), coreDir: self::coreDir(), ffmpeg: '/nonexistent/ffmpeg');
+
+        try {
+            $w->transcribe(self::fixture('junk.bin'));
+            $this->fail('expected AudioException');
+        } catch (AudioException $e) {
+            $this->assertSame(ErrorCategory::DecoderFailed, $e->category());
+        }
+    }
+
+    public function test_an_audio_nul_byte_in_a_buffer_is_fine_and_does_not_truncate(): void
+    {
+        $bytes = (string) file_get_contents(self::fixture('jfk.wav'));
+        $this->assertStringContainsString("\0", $bytes);
+
+        $this->assertGreaterThan(10000, $this->whisper()->transcribe(Audio::bytes($bytes))->durationMs);
+    }
 }
