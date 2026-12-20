@@ -238,4 +238,26 @@ final class TranscribeTest extends TestCase
 
         $this->assertGreaterThan(10000, $this->whisper()->transcribe(Audio::bytes($bytes))->durationMs);
     }
+
+    public function test_an_empty_buffer_is_an_audio_error_not_a_crash(): void
+    {
+        self::requireNative();
+        $w = Whisper::create(adapter: 'ffi', model: self::modelPath(), coreDir: self::coreDir(), ffmpeg: false);
+
+        $this->expectException(AudioException::class);
+        $w->transcribe(Audio::bytes(''));
+    }
+
+    public function test_ffmpeg_false_turns_the_external_decoder_off_for_files_too(): void
+    {
+        self::requireNative();
+        $off = Whisper::create(adapter: 'ffi', model: self::modelPath(), coreDir: self::coreDir(), ffmpeg: false);
+
+        try {
+            $off->transcribe(self::fixture('junk.bin'));
+            $this->fail('expected AudioException');
+        } catch (AudioException $e) {
+            $this->assertSame(ErrorCategory::AudioUnsupported, $e->category());
+        }
+    }
 }

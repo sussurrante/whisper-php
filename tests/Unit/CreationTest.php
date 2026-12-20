@@ -123,4 +123,28 @@ final class CreationTest extends TestCase
         $this->expectException(InvalidUsage::class);
         Whisper::create(ffmpeg: '');
     }
+
+    public function test_an_ffmpeg_path_that_is_not_utf8_is_invalid_options_at_creation(): void
+    {
+        try {
+            Whisper::create(ffmpeg: "/x\xff");
+            $this->fail('expected InvalidUsage');
+        } catch (InvalidUsage $e) {
+            $this->assertSame(ErrorCategory::InvalidOptions, $e->category());
+        }
+    }
+
+    public function test_a_string_option_that_is_not_utf8_is_invalid_options_never_a_json_exception(): void
+    {
+        $whisper = Whisper::create(model: '/m.bin');
+
+        foreach (['prompt', 'language'] as $option) {
+            try {
+                $whisper->transcribe('/a.wav', ...[$option => "caf\xe9"]);
+                $this->fail('expected InvalidUsage');
+            } catch (InvalidUsage $e) {
+                $this->assertSame(ErrorCategory::InvalidOptions, $e->category());
+            }
+        }
+    }
 }

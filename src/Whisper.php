@@ -61,6 +61,9 @@ final class Whisper implements Transcriber
         if (! in_array($adapter, ['auto', 'ffi', 'process'], true)) {
             throw Failure::of(ErrorCategory::InvalidOptions, "unknown adapter '$adapter': expected auto, ffi or process");
         }
+        if (is_string($ffmpeg) && ! mb_check_encoding($ffmpeg, 'UTF-8')) {
+            throw Failure::of(ErrorCategory::InvalidOptions, 'the ffmpeg path is not valid UTF-8');
+        }
         if ($ffmpeg === '') {
             throw Failure::of(ErrorCategory::InvalidOptions, "ffmpeg must be a path, false (off) or null (auto-detect), not ''");
         }
@@ -90,6 +93,7 @@ final class Whisper implements Transcriber
             'threads' => $threads ?? $this->threads,
         ], fn($v) => $v !== null);
 
+        $optionsJson = self::encode($options);
         $total = $timeout === null ? null : self::milliseconds($timeout);
         $ffi = $this->load($model);
         $run = [];
@@ -107,8 +111,7 @@ final class Whisper implements Transcriber
             }
             $run['timeout_ms'] = $remaining;
         }
-        $optionsJson = $options === [] ? '{}' : json_encode($options, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
-        $runJson = $run === [] ? '{}' : json_encode($run, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+        $runJson = self::encode($run);
         $envelope = $audio->bytes !== null
             ? $ffi->transcribeBuffer($this->handle, $audio->bytes, $optionsJson, $runJson)
             : $ffi->transcribeFile($this->handle, (string) $audio->path, $optionsJson, $runJson);
@@ -121,6 +124,19 @@ final class Whisper implements Transcriber
         $diagnostics = array_replace($envelope['diag'] ?? [], ['load_ms' => $this->loadMs]);
 
         return Transcript::fromArray($envelope['result'], $diagnostics);
+    }
+
+    /** @param  array<string, mixed>  $values */
+    private static function encode(array $values): string
+    {
+        if ($values === []) {
+            return '{}';
+        }
+        try {
+            return json_encode($values, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        } catch (\JsonException $e) {
+            throw Failure::of(ErrorCategory::InvalidOptions, 'an option is not valid UTF-8 text: ' . $e->getMessage(), $e);
+        }
     }
 
     /** Seconds to whole milliseconds, rounding a positive fraction up so it never becomes 0. */
