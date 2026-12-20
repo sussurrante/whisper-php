@@ -89,18 +89,24 @@ final class Models
     {
         $entry = Registry::embedded()->require($id);
         $root = $this->cacheRoot();
-        $lock = CacheRoot::lock($root, $id, $entry['sha256'], create: false);
+        $lock = CacheRoot::lock($root, $id, $entry['sha256'], create: false, optional: true);
         try {
             $path = $this->path($id);
             if ($lock === null || ! CacheRoot::isRegular($path)) {
                 throw Failure::of(ErrorCategory::ModelMissing, "model '$id' is not in the cache: run \$whisper->models()->download('$id')");
             }
             if (filesize($path) !== $entry['size'] || hash_file('sha256', $path) !== $entry['sha256']) {
-                @unlink($path);
+                if ($lock === false) {
+                    // No lock (a read-only cache): never delete without it, only report.
+                    throw Failure::of(ErrorCategory::VerificationFailed, "model '$id' does not match its SHA-256; the cache is read-only, so the file was left in place: remove it where the cache is writable and download it again");
+                }
+                if (! @unlink($path)) {
+                    throw Failure::of(ErrorCategory::VerificationFailed, "model '$id' does not match its SHA-256; the cache is read-only, so the file was left in place: remove it where the cache is writable and download it again");
+                }
                 throw Failure::of(ErrorCategory::VerificationFailed, "model '$id' does not match its SHA-256: the file was removed, download it again");
             }
         } finally {
-            if ($lock !== null) {
+            if (is_resource($lock)) {
                 flock($lock, LOCK_UN);
                 fclose($lock);
             }
@@ -132,13 +138,14 @@ final class Models
                 continue;
             }
             // A current name of the wrong size: re-check it under the model's lock.
-            $lock = CacheRoot::lock($root, $e['id'], $current['sha256'], create: false);
+            $lock = CacheRoot::lock($root, $e['id'], $current['sha256'], create: false, optional: true);
             try {
-                if ($lock !== null && CacheRoot::isRegular($e['path']) && filesize($e['path']) !== $current['size'] && @unlink($e['path'])) {
+                // No lock (null: gone, false: read-only cache) means nothing is removed here.
+                if (is_resource($lock) && CacheRoot::isRegular($e['path']) && filesize($e['path']) !== $current['size'] && @unlink($e['path'])) {
                     $removed[] = substr($e['path'], strlen($root) + 1);
                 }
             } finally {
-                if ($lock !== null) {
+                if (is_resource($lock)) {
                     flock($lock, LOCK_UN);
                     fclose($lock);
                 }

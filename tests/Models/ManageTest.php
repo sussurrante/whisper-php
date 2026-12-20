@@ -233,4 +233,80 @@ final class ManageTest extends TestCase
         $this->finish($worker);
         $this->assertSame(FakeMirror::SHA256, hash_file('sha256', $this->whisper()->models()->path(self::ID)));
     }
+
+    /** A read-only model directory (a read-only image layer, a shared cache): skips where permissions don't bind. */
+    private function readOnlyModelDir(): string
+    {
+        $dir = "{$this->cache}/models/" . self::ID;
+        chmod($dir, 0555);
+        if (is_writable($dir)) {
+            chmod($dir, 0755);
+            $this->markTestSkipped('this user ignores directory permissions (root?): the read-only cases cannot run');
+        }
+
+        return $dir;
+    }
+
+    protected function tearDown(): void
+    {
+        foreach (glob("{$this->cache}/models/*") ?: [] as $dir) {
+            @chmod($dir, 0755);
+        }
+        self::remove($this->cache);
+    }
+
+    public function test_verify_works_on_a_read_only_cache(): void
+    {
+        $mirror = FakeMirror::start();
+        $whisper = $this->whisper($mirror->url());
+        $whisper->models()->download(self::ID);
+        $this->readOnlyModelDir();
+
+        $whisper->models()->verify(self::ID);
+
+        $this->addToAssertionCount(1);
+    }
+
+    public function test_verify_of_a_corrupt_file_on_a_read_only_cache_reports_it_and_deletes_nothing(): void
+    {
+        $mirror = FakeMirror::start();
+        $whisper = $this->whisper($mirror->url());
+        $whisper->models()->download(self::ID);
+        $path = $whisper->models()->path(self::ID);
+        $bytes = (string) file_get_contents($path);
+        $bytes[7] = chr(ord($bytes[7]) ^ 0xff);
+        file_put_contents($path, $bytes);
+        $this->readOnlyModelDir();
+
+        try {
+            $whisper->models()->verify(self::ID);
+            $this->fail('expected verification_failed');
+        } catch (ModelManagementException $e) {
+            $this->assertSame(ErrorCategory::VerificationFailed, $e->category());
+            $this->assertStringContainsString('read-only', $e->getMessage());
+        }
+        $this->assertFileExists($path);
+    }
+
+    public function test_verify_with_no_lock_file_yet_on_a_read_only_cache_still_checks(): void
+    {
+        $mirror = FakeMirror::start();
+        $whisper = $this->whisper($mirror->url());
+        $whisper->models()->download(self::ID);
+        unlink("{$this->cache}/models/" . self::ID . '/' . FakeMirror::SHA256 . '.lock');
+        $this->readOnlyModelDir();
+
+        $whisper->models()->verify(self::ID);
+
+        $this->addToAssertionCount(1);
+    }
+
+    public function test_prune_skips_what_it_cannot_lock_on_a_read_only_cache(): void
+    {
+        $this->put('models/' . self::ID . '/' . FakeMirror::SHA256 . '.bin', 'short'); // current name, wrong size
+        $this->readOnlyModelDir();
+
+        $this->assertSame([], $this->whisper()->models()->prune());
+        $this->assertFileExists("{$this->cache}/models/" . self::ID . '/' . FakeMirror::SHA256 . '.bin');
+    }
 }

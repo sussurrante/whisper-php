@@ -68,9 +68,12 @@ final class CacheRoot
      * `prune()` removing empty directories), so that step is retried.
      *
      * @param  (callable(): void)|null  $onWait
-     * @return resource|null
+     * With `$optional` (verify and prune, which also have to work on a read-only cache) a lock file
+     * that can't be opened for writing gives `false` instead of an error.
+     *
+     * @return resource|false|null  null: no such model directory
      */
-    public static function lock(string $root, string $id, string $sha256, bool $create, ?callable $onWait = null)
+    public static function lock(string $root, string $id, string $sha256, bool $create, ?callable $onWait = null, bool $optional = false)
     {
         for ($attempt = 0; $attempt < 5; $attempt++) {
             $dir = self::modelDir($root, $id, $create);
@@ -80,6 +83,13 @@ final class CacheRoot
             $path = "$dir/$sha256.lock";
             $handle = @fopen($path, 'c');
             if ($handle === false) {
+                if ($optional && is_dir($dir) && ! is_writable($dir) && ! file_exists($path)) {
+                    return false;
+                }
+                if ($optional && is_dir($dir) && file_exists($path) && ! is_writable($path)) {
+                    return false;
+                }
+
                 continue;
             }
             if (! flock($handle, LOCK_EX | LOCK_NB)) {
