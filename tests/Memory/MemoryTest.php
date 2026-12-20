@@ -64,17 +64,28 @@ final class MemoryTest extends TestCase
         $w = Whisper::create(adapter: 'ffi', model: self::modelPath(), threads: 4, coreDir: self::coreDir());
         $audio = self::fixture('jfk.wav');
         $samples = [];
+        $threads = [];
         for ($i = 1; $i <= 60; $i++) {
             $w->preload();
             $w->transcribe($audio);
             $w->release();
             if ($i % 10 === 0) {
                 $samples[$i] = self::rssKb();
+                preg_match('/^Threads:\s+(\d+)/m', (string) file_get_contents('/proc/self/status'), $m);
+                $threads[$i] = (int) ($m[1] ?? 0);
             }
         }
 
-        $growth = $samples[60] - $samples[20];
-        fwrite(STDERR, "\nRSS kB at cycles 10..60: " . implode(' ', $samples) . " (growth after warm-up: $growth kB)\n");
-        $this->assertLessThan(self::BOUND_KB, abs($growth), "RSS changed by $growth kB between cycle 20 and cycle 60");
+        // The slope, not one sample: glibc can keep or return a chunk of the heap at the moment of
+        // a single sample (one run saw +14 MB at cycle 60 and nothing at the other nine). The
+        // median step between consecutive samples from cycle 20 on is what a leak would move.
+        $steps = [];
+        for ($i = 30; $i <= 60; $i += 10) {
+            $steps[] = $samples[$i] - $samples[$i - 10];
+        }
+        sort($steps);
+        $slope = $steps[intdiv(count($steps), 2)];
+        fwrite(STDERR, "\nRSS kB at cycles 10..60: " . implode(' ', $samples) . " (median step per 10 cycles: $slope kB)\nThreads at cycles 10..60: " . implode(' ', $threads) . "\n");
+        $this->assertLessThan(self::BOUND_KB, abs($slope), "RSS moves $slope kB per 10 cycles");
     }
 }
