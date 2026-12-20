@@ -26,6 +26,12 @@ use Sussurrante\Whisper\Exception\WhisperException;
 use Sussurrante\Whisper\Models\ModelStatus;
 use Sussurrante\Whisper\Whisper;
 
+// A host's OpenMP thread caps would move the engine's output, and a conformance run states its own
+// `threads`: drop them before the core's runtime reads the environment (spec/conformance.md).
+foreach (['OMP_THREAD_LIMIT', 'KMP_ALL_THREADS', 'KMP_DEVICE_THREAD_LIMIT', 'OMP_MAX_ACTIVE_LEVELS'] as $cap) {
+    putenv($cap);
+}
+
 require __DIR__ . '/../../vendor/autoload.php';
 
 function fail(string $message): never

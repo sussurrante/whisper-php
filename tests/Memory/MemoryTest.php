@@ -87,5 +87,6 @@ final class MemoryTest extends TestCase
         $slope = $steps[intdiv(count($steps), 2)];
         fwrite(STDERR, "\nRSS kB at cycles 10..60: " . implode(' ', $samples) . " (median step per 10 cycles: $slope kB)\nThreads at cycles 10..60: " . implode(' ', $threads) . "\n");
         $this->assertLessThan(self::BOUND_KB, abs($slope), "RSS moves $slope kB per 10 cycles");
+        $this->assertCount(1, array_unique($threads), 'the thread count moved: ' . implode(' ', $threads));
     }
 }
