@@ -86,10 +86,10 @@ final class Whisper implements Transcriber
             'threads' => $threads ?? $this->threads,
         ], fn($v) => $v !== null);
 
+        $total = $timeout === null ? null : self::milliseconds($timeout);
         $ffi = $this->load($model);
         $run = [];
-        if ($timeout !== null) {
-            $total = self::milliseconds($timeout);
+        if ($total !== null) {
             // Hand-off (wire-format.md): the core gets the time that remains, so a lazy model load
             // inside this call counts against the Timeout. A non-positive Timeout goes through
             // unchanged: the core rejects it as invalid_options.
@@ -111,7 +111,7 @@ final class Whisper implements Transcriber
 
         // The SDK loads the model before the call, so the core sees it as already loaded: the
         // spec's load_ms (null if already loaded) is the SDK's own measurement.
-        $diagnostics = ['load_ms' => $this->loadMs] + ($envelope['diag'] ?? []);
+        $diagnostics = array_replace($envelope['diag'] ?? [], ['load_ms' => $this->loadMs]);
 
         return Transcript::fromArray($envelope['result'], $diagnostics);
     }
@@ -119,6 +119,10 @@ final class Whisper implements Transcriber
     /** Seconds to whole milliseconds, rounding a positive fraction up so it never becomes 0. */
     private static function milliseconds(float $seconds): int
     {
+        if (! is_finite($seconds)) {
+            throw Failure::of(ErrorCategory::InvalidOptions, 'timeout must be a finite number of seconds');
+        }
+
         return (int) ceil(round($seconds * 1000, 6));
     }
 

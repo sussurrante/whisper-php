@@ -54,7 +54,7 @@ final class MemoryTest extends TestCase
 
         $growth = $samples[200] - $samples[40];
         fwrite(STDERR, "\nRSS kB at runs 20..200: " . implode(' ', $samples) . " (growth after warm-up: $growth kB)\n");
-        $this->assertLessThan(self::BOUND_KB, $growth, "RSS grew by $growth kB between run 40 and run 200");
+        $this->assertLessThan(self::BOUND_KB, abs($growth), "RSS changed by $growth kB between run 40 and run 200");
     }
 
     public function test_preload_and_release_in_a_loop_keep_rss_flat(): void
@@ -75,6 +75,6 @@ final class MemoryTest extends TestCase
 
         $growth = $samples[60] - $samples[20];
         fwrite(STDERR, "\nRSS kB at cycles 10..60: " . implode(' ', $samples) . " (growth after warm-up: $growth kB)\n");
-        $this->assertLessThan(self::BOUND_KB, $growth, "RSS grew by $growth kB between cycle 20 and cycle 60");
+        $this->assertLessThan(self::BOUND_KB, abs($growth), "RSS changed by $growth kB between cycle 20 and cycle 60");
     }
 }

@@ -10,7 +10,13 @@ use Sussurrante\Whisper\Exception\WhisperException;
 use Sussurrante\Whisper\Tests\NativeCore;
 use Sussurrante\Whisper\Whisper;
 
-/** Every string the Native core returns is released through wsp_string_free exactly once (deterministic; RSS cannot see a small leak). */
+/**
+ * Proves the SDK's control flow (each returned pointer reaches the one place that frees it), not
+ * the C call itself: removing the `wsp_string_free` call inside that method would not fail it.
+ *
+ * Every string the Native core returns is released through wsp_string_free exactly once
+ * (deterministic; RSS cannot see a small leak).
+ */
 final class StringOwnershipTest extends TestCase
 {
     use NativeCore;

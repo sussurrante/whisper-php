@@ -95,4 +95,17 @@ final class CreationTest extends TestCase
             $this->assertStringNotContainsString('Audio::bytes', $e->getMessage());
         }
     }
+
+    public function test_a_timeout_that_is_not_finite_is_invalid_options(): void
+    {
+        $whisper = Whisper::create(model: '/m.bin');
+        foreach ([INF, -INF, NAN] as $timeout) {
+            try {
+                $whisper->transcribe('/a.wav', timeout: $timeout);
+                $this->fail('expected InvalidUsage');
+            } catch (InvalidUsage $e) {
+                $this->assertSame(ErrorCategory::InvalidOptions, $e->category());
+            }
+        }
+    }
 }

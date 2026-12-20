@@ -25,7 +25,7 @@ final class FfiAdapter
         char *wsp_info(void);
         wsp_model *wsp_model_load(const char *path, char **error_envelope);
         char *wsp_transcribe_file_run(wsp_model *model, const char *path, const char *options_json,
-                                      const char *run_json, void *abort, void *user_data);
+                                      const char *run_json, int (*abort)(void *), void *user_data);
         void wsp_model_free(wsp_model *model);
         void wsp_string_free(char *s);
         C;

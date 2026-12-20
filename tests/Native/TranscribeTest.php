@@ -175,4 +175,14 @@ final class TranscribeTest extends TestCase
         $this->expectException(TranscriptionFailed::class);
         $w->transcribe(self::fixture('jfk.wav'), timeout: 0.001);
     }
+
+    public function test_load_ms_keeps_its_position_in_the_diagnostics(): void
+    {
+        $keys = array_keys($this->whisper()->transcribe(self::fixture('silence_5s.wav'))->diagnostics);
+
+        $this->assertSame(
+            ['adapter', 'target', 'core_version', 'engine_commit', 'threads', 'available_cores', 'load_ms', 'decode_ms', 'inference_ms', 'core_ms', 'decoder', 'filtered_segments', 'warnings'],
+            $keys,
+        );
+    }
 }
