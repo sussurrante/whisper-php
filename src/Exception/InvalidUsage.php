@@ -6,7 +6,7 @@ namespace Sussurrante\Whisper\Exception;
 
 use Sussurrante\Whisper\ErrorCategory;
 
-final class InvalidUsage extends \InvalidArgumentException implements WhisperException
+class InvalidUsage extends \InvalidArgumentException implements WhisperException
 {
     public function __construct(private readonly ErrorCategory $category, string $message = '', ?\Throwable $previous = null)
     {
