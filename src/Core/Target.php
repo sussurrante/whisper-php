@@ -107,9 +107,29 @@ final class Target
         return $names;
     }
 
+    /** @var array{string, string, ?string, ?string, string}|null */
+    private static ?array $facts = null;
+
+    /**
+     * Tests only: pretend the host has these facts (`resolve()`'s arguments), or null for the
+     * real host. Nothing sets it in production (as with `Pin::useFile()`: no environment variable).
+     *
+     * @internal
+     */
+    public static function useHost(?string $os, ?string $machine = null, ?string $libc = null, ?string $glibcVersion = null, string $cpuinfo = ''): void
+    {
+        self::$facts = $os === null ? null : [$os, (string) $machine, $libc, $glibcVersion, $cpuinfo];
+    }
+
     /** The host this process runs on. */
     public static function host(): self
     {
+        if (self::$facts !== null) {
+            [$os, $machine, $libc, $glibc, $cpuinfo] = self::$facts;
+            $hide = getenv('SUSSURRANTE_WHISPER_HIDE_CPU_FEATURES');
+
+            return self::resolve($os, $machine, $libc, $glibc, $cpuinfo, is_string($hide) ? $hide : null);
+        }
         $os = PHP_OS_FAMILY;
         $cpuinfo = '';
         $libc = null;

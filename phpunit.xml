@@ -16,6 +16,9 @@
         <testsuite name="core">
             <directory>tests/Core</directory>
         </testsuite>
+        <testsuite name="process">
+            <directory>tests/Process</directory>
+        </testsuite>
         <testsuite name="native">
             <directory>tests/Native</directory>
         </testsuite>

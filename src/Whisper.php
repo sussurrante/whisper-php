@@ -5,24 +5,44 @@ declare(strict_types=1);
 namespace Sussurrante\Whisper;
 
 use Sussurrante\Whisper\Adapter\FfiAdapter;
+use Sussurrante\Whisper\Adapter\ProcessAdapter;
 use Sussurrante\Whisper\Core\Core;
 use Sussurrante\Whisper\Exception\Failure;
+use Sussurrante\Whisper\Exception\WhisperException;
 use Sussurrante\Whisper\Models\CacheRoot;
 use Sussurrante\Whisper\Models\Models;
 use Sussurrante\Whisper\Models\Registry;
 
 /**
- * Local speech-to-text over the Native core. Thin slice (#34): the FFI adapter only, file
- * input only. The Native core is resolved, verified against the pin and version-checked by
- * `Core` (#42) before the first load; `coreDir` or SUSSURRANTE_WHISPER_CORE_DIR name a pre-built
- * directory, which is verified too.
+ * Local speech-to-text over the Native core, through the FFI adapter or the process adapter (#44).
+ * The Native core is resolved, verified against the pin and version-checked by `Core` (#42) before
+ * the first load or exec; `coreDir` or SUSSURRANTE_WHISPER_CORE_DIR name a pre-built directory,
+ * which is verified too.
  *
- * One loaded model per instance, loaded lazily, swapped when the model changes, freed by
- * `release()` and the destructor.
+ * `adapter: 'auto'` (the default) is the FFI adapter where PHP can use FFI and the Native core
+ * loads, and the process adapter otherwise. Only an `adapter_unavailable` from the FFI side moves
+ * it to the process adapter: `platform_unsupported`, `cpu_unsupported`, a core that is not
+ * installed or does not verify, and a version mismatch all surface (neither adapter could run
+ * that core; a tampered library does not become a CLI run). `'ffi'` and `'process'` fail with
+ * `adapter_unavailable` when that adapter cannot work, and never become the other.
+ *
+ * Under the FFI adapter: one loaded model per instance, loaded lazily, swapped when the model
+ * changes, freed by `release()` and the destructor. Under the process adapter the model loads in
+ * every job's own process, so `preload()` and `release()` have nothing to hold.
  */
 final class Whisper implements Transcriber
 {
+    /** Logged at most once per process (the choice `auto` made). */
+    private static bool $announced = false;
+
     private ?FfiAdapter $ffi = null;
+
+    private ?ProcessAdapter $process = null;
+
+    /** 'ffi' or 'process', once the adapter is resolved. */
+    private ?string $chosen = null;
+
+    private readonly ?object $logger;
 
     private ?\FFI\CData $handle = null;
 
@@ -39,15 +59,16 @@ final class Whisper implements Transcriber
         private readonly string|false|null $ffmpeg,
         private readonly Models $models,
         private readonly Core $core,
-    ) {}
+        ?object $logger = null,
+    ) {
+        $this->logger = $logger;
+    }
 
     /** A clone would share the model handle, and both objects would free it. */
     private function __clone() {}
 
     /**
-     * The argument order is #19 Q8's. Not built in this slice: `cacheRoot`
-     * and `logger` are accepted as null and raise InvalidUsage when set. `adapter: 'process'`
-     * is accepted and fails with `adapter_unavailable` when first used (#44).
+     * The argument order is #19 Q8's. `logger` is any object with an `info()` method.
      *
      * @param  'auto'|'ffi'|'process'  $adapter
      * @param  ?string  $coreDir  a pre-built Native core directory (also SUSSURRANTE_WHISPER_CORE_DIR): checked against the pin like an install
@@ -81,7 +102,7 @@ final class Whisper implements Transcriber
             throw Failure::of(ErrorCategory::InvalidOptions, 'hfToken holds whitespace or a control character');
         }
 
-        return new self($adapter, $model, $threads, $timeout, $ffmpeg, new Models($cacheRoot, $hfEndpoint, $hfToken, $offline, $logger), new Core($cacheRoot, $mirror, $coreDir, $logger));
+        return new self($adapter, $model, $threads, $timeout, $ffmpeg, new Models($cacheRoot, $hfEndpoint, $hfToken, $offline, $logger), new Core($cacheRoot, $mirror, $coreDir, $logger), $logger);
     }
 
     /** The Native core install: `install(?onProgress)` and `status()` (#19 Q13, ADR 0006). */
@@ -115,11 +136,21 @@ final class Whisper implements Transcriber
 
         $optionsJson = self::encode($options);
         $total = $timeout === null ? null : self::milliseconds($timeout);
-        $ffi = $this->load($model);
+        $path = $this->load($model);
         $run = [];
         // `external_decoder`: a path, false (off) or absent (auto-detect), as the wire has it.
         if ($this->ffmpeg !== null) {
             $run['external_decoder'] = $this->ffmpeg;
+        }
+        if ($this->chosen === 'process') {
+            // The adapter counts what it does before the exec (spooling a buffer, verifying the CLI) against the Timeout.
+            $envelope = $this->processAdapter()->transcribe($path, $audio, $optionsJson, $run, $total, $started);
+            if (($envelope['ok'] ?? false) !== true) {
+                throw Failure::fromWire($envelope['error'] ?? null);
+            }
+
+            // The CLI's own Diagnostics, `load_ms` included: it loaded the model inside this call.
+            return Transcript::fromArray($envelope['result'], $envelope['diag'] ?? []);
         }
         if ($total !== null) {
             // Hand-off (wire-format.md): the core gets the time that remains, so a lazy model load
@@ -133,8 +164,8 @@ final class Whisper implements Transcriber
         }
         $runJson = self::encode($run);
         $envelope = $audio->bytes !== null
-            ? $ffi->transcribeBuffer($this->handle, $audio->bytes, $optionsJson, $runJson)
-            : $ffi->transcribeFile($this->handle, (string) $audio->path, $optionsJson, $runJson);
+            ? $this->ffi->transcribeBuffer($this->handle, $audio->bytes, $optionsJson, $runJson)
+            : $this->ffi->transcribeFile($this->handle, (string) $audio->path, $optionsJson, $runJson);
         if (($envelope['ok'] ?? false) !== true) {
             throw Failure::fromWire($envelope['error'] ?? null);
         }
@@ -188,36 +219,110 @@ final class Whisper implements Transcriber
         $this->release();
     }
 
-    /** Resolves the adapter and the library lazily, then loads or swaps the model. */
-    private function load(?string $model): FfiAdapter
+    /**
+     * The adapter in use, `'ffi'` or `'process'`: what `auto` picks is decided here, the first
+     * time, and checks the Native core as that adapter's first use does. Throws what the first
+     * transcription would throw (never a fallback for the errors above).
+     *
+     * @return 'ffi'|'process'
+     */
+    public function adapter(): string
+    {
+        return $this->chosen ?? $this->resolveAdapter();
+    }
+
+    /** Resolves the model and the adapter lazily, then (FFI) loads or swaps the model. Returns the model's path. */
+    private function load(?string $model): string
     {
         $this->loadMs = null;
         $model = $this->resolveModel($model ?? $this->model);
-        if ($this->ffi === null) {
-            if ($this->adapter === 'process') {
-                throw Failure::of(ErrorCategory::AdapterUnavailable, 'the process adapter is not implemented yet (#44)');
+        $this->adapter();
+        if ($this->chosen === 'ffi') {
+            if ($this->handle !== null && $this->loadedModel !== $model) {
+                $this->release();
             }
-            // Target resolution, the install and the pinned hash come before any dlopen; nothing
-            // here ever falls back to another adapter (platform_unsupported, cpu_unsupported).
-            $ffi = FfiAdapter::open($this->core->verifiedLibrary());
-            $pinned = $this->core->pinnedVersion();
-            $reported = $ffi->coreVersion();
-            if ($reported !== $pinned) {
-                throw Failure::of(ErrorCategory::CoreVersionMismatch, "the Native core reports version " . ($reported ?? 'none') . " but this package pins $pinned: run `vendor/bin/sussurrante-whisper install` to install the pinned core");
+            if ($this->handle === null) {
+                $loadStarted = hrtime(true);
+                $this->handle = $this->ffi->loadModel($model);
+                $this->loadedModel = $model;
+                $this->loadMs = intdiv((int) (hrtime(true) - $loadStarted), 1_000_000);
             }
-            $this->ffi = $ffi;
-        }
-        if ($this->handle !== null && $this->loadedModel !== $model) {
-            $this->release();
-        }
-        if ($this->handle === null) {
-            $loadStarted = hrtime(true);
-            $this->handle = $this->ffi->loadModel($model);
-            $this->loadedModel = $model;
-            $this->loadMs = intdiv((int) (hrtime(true) - $loadStarted), 1_000_000);
         }
 
-        return $this->ffi;
+        return $model;
+    }
+
+    /** @return 'ffi'|'process' */
+    private function resolveAdapter(): string
+    {
+        if ($this->adapter === 'ffi') {
+            $this->openFfi();
+
+            return $this->chosen = 'ffi';
+        }
+        if ($this->adapter === 'process') {
+            $this->processAdapter()->check();
+
+            return $this->chosen = 'process';
+        }
+        // auto
+        if (FfiAdapter::usable()) {
+            try {
+                $this->openFfi();
+
+                return $this->chosen = 'ffi';
+            } catch (WhisperException $e) {
+                // Only "FFI cannot work here" moves to the process adapter. Anything else (an unsupported
+                // platform or CPU, a core that is missing, tampered or of another version) is the answer.
+                if ($e->category() !== ErrorCategory::AdapterUnavailable) {
+                    throw $e;
+                }
+                $why = $e->getMessage();
+            }
+        } else {
+            $why = FfiAdapter::unusableReason();
+        }
+        if (! ProcessAdapter::usable()) {
+            throw Failure::of(ErrorCategory::AdapterUnavailable, "neither adapter can work here: $why; and " . ProcessAdapter::unusableReason());
+        }
+        $this->processAdapter()->check();
+        $this->announce("using the process adapter: $why");
+
+        return $this->chosen = 'process';
+    }
+
+    private function openFfi(): void
+    {
+        if ($this->ffi !== null) {
+            return;
+        }
+        if (! FfiAdapter::usable()) {
+            throw Failure::of(ErrorCategory::AdapterUnavailable, FfiAdapter::unusableReason());
+        }
+        // Target resolution, the install and the pinned hash come before any dlopen; nothing
+        // here ever falls back to another adapter (platform_unsupported, cpu_unsupported).
+        $ffi = FfiAdapter::open($this->core->verifiedLibrary());
+        $pinned = $this->core->pinnedVersion();
+        $reported = $ffi->coreVersion();
+        if ($reported !== $pinned) {
+            throw Failure::of(ErrorCategory::CoreVersionMismatch, 'the Native core reports version ' . ($reported ?? 'none') . " but this package pins $pinned: run `vendor/bin/sussurrante-whisper install` to install the pinned core");
+        }
+        $this->ffi = $ffi;
+    }
+
+    private function processAdapter(): ProcessAdapter
+    {
+        return $this->process ??= new ProcessAdapter($this->core);
+    }
+
+    /** The adapter `auto` chose, once per process (#10 item 9). */
+    private function announce(string $message): void
+    {
+        if (self::$announced || $this->logger === null || ! method_exists($this->logger, 'info')) {
+            return;
+        }
+        self::$announced = true;
+        $this->logger->info("sussurrante/whisper: $message");
     }
 
     /**

@@ -16,7 +16,7 @@ use Sussurrante\Whisper\Net\Http;
  * files again before every load. Executable code in a writable directory gets no
  * presence-means-verified rule (unlike a model, ADR 0003): a replaced library can report any
  * version, so the files are re-hashed against the pin (FFI: once per process before `dlopen`;
- * the process adapter, #44: on every call without a worker). The window between the check and
+ * the process adapter, #44: once per worker, then an identity check per job). The window between the check and
  * the load stays open and is documented. Nothing is ever fetched during a transcription.
  *
  * `$coreDir` or SUSSURRANTE_WHISPER_CORE_DIR name a pre-built directory (a read-only image): it
@@ -192,18 +192,98 @@ final class Core
         return dirname($this->verifiedLibrary()->path);
     }
 
-    /** The path of the CLI, hashed against the pin on every call (for the process adapter, #44). */
-    public function verifiedCli(): string
+    /**
+     * The CLI for one job (the process adapter, #44). Every file the pin lists for the target is
+     * hashed once per worker, the cheap way thereafter: a job compares each file's device, inode,
+     * size, and modification and change times (and, for the CLI, the open descriptor's) with what
+     * was hashed, and re-hashes a file the moment any of them differs, so a replaced or edited file
+     * is `core_verification_failed` and a reinstalled one passes again. The library is checked too,
+     * though this adapter never loads it: the two adapters answer the same for the same directory
+     * (conformance's `load_tampered_library`).
+     */
+    public function verifiedCli(): VerifiedCli
     {
         $target = Target::host();
         $pin = Pin::load();
+        $pinned = $pin->forTarget($target->id);
         $dir = $this->directory($pin, $target);
-        $this->verifyFile($dir, CoreFiles::CLI, $pin->forTarget($target->id));
+        $cli = null;
+        foreach (array_keys($pinned->files) as $name) {
+            $handle = $this->checkedFile($dir, $name, $pinned, $name === CoreFiles::CLI);
+            $name === CoreFiles::CLI && $cli = $handle;
+        }
+        if ($cli === null) {
+            throw Failure::of(ErrorCategory::Internal, 'the pin lists no CLI for ' . $target->id);
+        }
+        clearstatcache();
         if (! is_executable("$dir/" . CoreFiles::CLI)) {
             throw Failure::of(ErrorCategory::CoreVerificationFailed, "$dir/" . CoreFiles::CLI . ' is not executable: run `' . self::COMMAND . '`');
         }
 
-        return "$dir/" . CoreFiles::CLI;
+        return new VerifiedCli("$dir/" . CoreFiles::CLI, $cli, $pinned->files[CoreFiles::CLI]);
+    }
+
+    /**
+     * What this worker has verified, by directory and file: the identity of the hashed file, the
+     * hash it matched and, for the CLI, the descriptor it was hashed through.
+     *
+     * @var array<string, array<string, array{id: string, sha: string, handle: resource|null}>>
+     */
+    private static array $verified = [];
+
+    /** @var int how many files `checkedFile()` has hashed in this process (tests assert the per-job check does not) */
+    private static int $hashed = 0;
+
+    /** @internal */
+    public static function hashedFiles(): int
+    {
+        return self::$hashed;
+    }
+
+    /**
+     * Verifies one pinned file for this job: unchanged since it was hashed, or hashed again. Returns
+     * the descriptor it was hashed through when `$keepOpen`.
+     *
+     * @return resource|null
+     */
+    private function checkedFile(string $dir, string $name, PinnedTarget $pinned, bool $keepOpen)
+    {
+        $path = "$dir/$name";
+        $expected = $pinned->files[$name] ?? throw Failure::of(ErrorCategory::Internal, "the pin has no hash for $name");
+        $this->requireRegularFile($dir, $name);
+        clearstatcache(true, $path);
+        $known = self::$verified[$dir][$name] ?? null;
+        $now = self::identity(@stat($path));
+        if ($known !== null && $known['sha'] === $expected && $known['id'] === $now
+            && ($known['handle'] === null || self::identity(@fstat($known['handle'])) === $now)) {
+            return $known['handle'];
+        }
+        // Not seen before, or changed since (or the pin changed): hash it again, through one descriptor.
+        unset(self::$verified[$dir][$name]);
+        $handle = @fopen($path, 'rb');
+        $stat = $handle === false ? false : fstat($handle);
+        if ($handle === false || $stat === false || ($stat['mode'] & 0170000) !== 0100000) {
+            throw Failure::of(ErrorCategory::CoreVerificationFailed, "$path cannot be opened to verify it");
+        }
+        $hash = hash_init('sha256');
+        hash_update_stream($hash, $handle);
+        self::$hashed++;
+        if (! hash_equals($expected, hash_final($hash))) {
+            fclose($handle);
+
+            throw Failure::of(ErrorCategory::CoreVerificationFailed, "$path does not match the SHA-256 this package pins for the Native core: it was replaced or damaged; run `" . self::COMMAND . '` to replace it');
+        }
+        // The identity of what was hashed (the descriptor's), so a swap since shows at the next job.
+        self::$verified[$dir][$name] = ['id' => self::identity($stat), 'sha' => $expected, 'handle' => $keepOpen ? $handle : null];
+        $keepOpen || fclose($handle);
+
+        return $keepOpen ? $handle : null;
+    }
+
+    /** @param  array<string, int>|false  $stat */
+    private static function identity(array|false $stat): string
+    {
+        return $stat === false ? '' : implode(':', [$stat['dev'], $stat['ino'], $stat['size'], $stat['mtime'], $stat['ctime']]);
     }
 
     /** The core version this package pins. */

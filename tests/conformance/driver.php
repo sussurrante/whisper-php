@@ -5,7 +5,11 @@
  * one JSONL line per case, unjudged. `cargo xtask conformance php` runs it and judges the output
  * with the comparator.
  *
- *   php driver.php --cases <dir> --fixtures <dir> --out <file.jsonl> [--mirror <url> --cache-roots <dir>]
+ *   php driver.php --cases <dir> --fixtures <dir> --out <file.jsonl> [--adapter ffi|process]
+ *                  [--mirror <url> --cache-roots <dir>]
+ *
+ * `--adapter` (default `ffi`) is the SDK's `adapter:` for every transcription; the line's `adapter`
+ * field says which ran. The two runs are judged the same way and must agree case for case.
  *
  * Reads SUSSURRANTE_WHISPER_CORE_DIR (the run's own core) and takes `--core-pin <file>`, the pin of its
  * archive, which it hands to the SDK in process (`Pin::useFile`: the SDK has no production override) and SUSSURRANTE_WHISPER_CACHE_DIR (the
@@ -58,7 +62,9 @@ function readJson(string $path): array
     return json_decode($text, true, 512, JSON_THROW_ON_ERROR);
 }
 
-$args = getopt('', ['cases:', 'fixtures:', 'out:', 'mirror:', 'cache-roots:', 'core-pin:']);
+$args = getopt('', ['cases:', 'fixtures:', 'out:', 'mirror:', 'cache-roots:', 'core-pin:', 'adapter:']);
+$adapter = $args['adapter'] ?? 'ffi';
+in_array($adapter, ['ffi', 'process'], true) || fail("--adapter is ffi or process, not '" . (is_string($adapter) ? $adapter : '') . "'");
 foreach (['cases', 'fixtures', 'out'] as $k) {
     if (! isset($args[$k]) || ! is_string($args[$k])) {
         fail("--$k is required");
@@ -87,14 +93,14 @@ sort($files);
 /** One instance per external-decoder setting (the SDK's `ffmpeg` argument), one model loaded at a time. */
 $instances = [];
 $current = null;
-$whisperFor = function (string|false|null $ffmpeg) use (&$instances, &$current, $cacheRoots): Whisper {
+$whisperFor = function (string|false|null $ffmpeg) use (&$instances, &$current, $cacheRoots, $adapter): Whisper {
     $key = json_encode($ffmpeg);
     if ($current !== null && $current !== $key) {
         $instances[$current]->release();
     }
     $current = $key;
 
-    return $instances[$key] ??= Whisper::create(adapter: 'ffi', cacheRoot: $cacheRoots === null ? null : "$cacheRoots/_shared", coreDir: getenv('SUSSURRANTE_WHISPER_CORE_DIR') ?: null, ffmpeg: $ffmpeg);
+    return $instances[$key] ??= Whisper::create(adapter: $adapter, cacheRoot: $cacheRoots === null ? null : "$cacheRoots/_shared", coreDir: getenv('SUSSURRANTE_WHISPER_CORE_DIR') ?: null, ffmpeg: $ffmpeg);
 };
 
 /** The shared cache holds a model only after the SDK downloaded it from the mirror. */
@@ -150,7 +156,7 @@ $runOperation = function (array $case) use ($mirror, $cacheRoots): array {
  *
  * @return array<string, mixed> the envelope
  */
-$runCore = function (array $case, ?string $audio) use ($mirror, $cacheRoots): array {
+$runCore = function (array $case, ?string $audio) use ($mirror, $cacheRoots, $adapter): array {
     $id = $case['id'];
     $env = ['SUSSURRANTE_WHISPER_MIRROR' => "$mirror/case/$id", 'SUSSURRANTE_WHISPER_CORE_DIR' => false];
     $previous = [];
@@ -159,7 +165,7 @@ $runCore = function (array $case, ?string $audio) use ($mirror, $cacheRoots): ar
         putenv($value === false ? $name : "$name=$value");
     }
     try {
-        $whisper = Whisper::create(adapter: 'ffi', cacheRoot: "$cacheRoots/$id");
+        $whisper = Whisper::create(adapter: $adapter, cacheRoot: "$cacheRoots/$id");
         if ($case['op'] === 'core_install') {
             $whisper->core()->install();
 
@@ -195,8 +201,8 @@ $decoderAvailable = function (string|false|null $location): bool {
 };
 $lines = '';
 
-$emit = function (array $line) use (&$lines): void {
-    $lines .= json_encode($line + ['package' => 'php', 'adapter' => 'ffi'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n";
+$emit = function (array $line) use (&$lines, $adapter): void {
+    $lines .= json_encode($line + ['package' => 'php', 'adapter' => $adapter], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n";
 };
 $line = fn(string $id, array $rest) => ['case' => $id] + $rest;
 
@@ -226,15 +232,18 @@ foreach ($files as $file) {
                 $skip = ['skipped' => 'environment', 'reason' => 'no fake mirror was given (--mirror)'];
                 break;
             }
-        } elseif ($tag === 'adapter:process') {
-            $skip = ['skipped' => 'environment', 'reason' => "$tag is unmet in the PHP SDK's ffi adapter run"];
-            break;
+        } elseif (str_starts_with($tag, 'adapter:')) {
+            // An environment tag: unmet when this run uses the other adapter (a reported skip, never silent).
+            if (substr($tag, strlen('adapter:')) !== $adapter) {
+                $skip = ['skipped' => 'environment', 'reason' => "$tag is unmet in the PHP SDK's $adapter adapter run"];
+                break;
+            }
         } elseif (str_starts_with($tag, 'surface:')) {
             if (! in_array(substr($tag, strlen('surface:')), $declared, true)) {
                 $skip = ['skipped' => 'not_applicable', 'reason' => "the PHP SDK does not declare $tag"];
                 break;
             }
-        } elseif ($tag !== 'adapter:ffi') {
+        } else {
             fail("case '$id': unknown requirement '$tag'");
         }
     }

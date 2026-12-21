@@ -52,6 +52,32 @@ final class FfiAdapter
         self::$trace = $trace;
     }
 
+    private static bool $forcedUnavailable = false;
+
+    /** Tests only: make `usable()` false, as a PHP with FFI disabled would. */
+    public static function forceUnavailable(bool $force): void
+    {
+        self::$forcedUnavailable = $force;
+    }
+
+    /**
+     * Whether this PHP can use FFI at all: ext-ffi is loaded and `ffi.enable` lets this SAPI
+     * call `FFI::cdef` (`1`, or `preload`, the default, which allows the CLI and nothing else). Says
+     * nothing about the Native core loading; that is `open()`.
+     */
+    public static function usable(): bool
+    {
+        if (self::$forcedUnavailable || ! extension_loaded('ffi') || ! class_exists(\FFI::class, false)) {
+            return false;
+        }
+        $enable = strtolower((string) ini_get('ffi.enable'));
+        if (in_array($enable, ['1', 'true', 'on', 'yes'], true)) {
+            return true;
+        }
+
+        return $enable === 'preload' && in_array(PHP_SAPI, ['cli', 'phpdbg'], true);
+    }
+
     private function __construct(private readonly \FFI $ffi) {}
 
     /**
@@ -65,8 +91,8 @@ final class FfiAdapter
         if (isset(self::$loaded[$file])) {
             return self::$loaded[$file];
         }
-        if (! extension_loaded('ffi')) {
-            throw Failure::of(ErrorCategory::AdapterUnavailable, 'the ffi adapter needs ext-ffi, which is not loaded');
+        if (! self::usable()) {
+            throw Failure::of(ErrorCategory::AdapterUnavailable, self::unusableReason());
         }
         try {
             $ffi = \FFI::cdef(self::CDEF, $library->loadPath());
@@ -75,6 +101,16 @@ final class FfiAdapter
         }
 
         return self::$loaded[$file] = new self($ffi);
+    }
+
+    /** Why `usable()` is false, in words that name the setting. */
+    public static function unusableReason(): string
+    {
+        return match (true) {
+            ! extension_loaded('ffi') => 'the ffi adapter needs ext-ffi, which is not loaded',
+            self::$forcedUnavailable => 'the ffi adapter was switched off',
+            default => 'the ffi adapter needs `ffi.enable` to allow FFI here (it is "' . ini_get('ffi.enable') . '" in the ' . PHP_SAPI . ' SAPI: "1", or "preload" in the CLI)',
+        };
     }
 
     /** The version the loaded Native core reports (`wsp_info`), null when it says none. */

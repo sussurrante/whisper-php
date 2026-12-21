@@ -18,26 +18,22 @@ final class CreationTest extends TestCase
     {
         $release = new CoreRelease();
         putenv(\Sussurrante\Whisper\Core\Pin::ENV . '=' . $release->pin);
-        $whisper = Whisper::create(adapter: 'ffi', model: '/m.bin', coreDir: '/nonexistent/core');
 
         try {
-            $whisper->preload();
-            $this->fail('expected NativeCoreException');
-        } catch (NativeCoreException $e) {
-            $this->assertSame(ErrorCategory::CoreNotInstalled, $e->category());
-            $this->assertStringContainsString('/nonexistent/core', $e->getMessage());
+            // The ffi adapter says `adapter_unavailable` first where FFI is off; there is no core to blame yet.
+            foreach (array_filter(['process', \Sussurrante\Whisper\Adapter\FfiAdapter::usable() ? 'ffi' : null]) as $adapter) {
+                try {
+                    Whisper::create(adapter: $adapter, model: '/m.bin', coreDir: '/nonexistent/core')->preload();
+                    $this->fail("expected NativeCoreException under $adapter");
+                } catch (NativeCoreException $e) {
+                    $this->assertSame(ErrorCategory::CoreNotInstalled, $e->category(), $adapter);
+                    $this->assertStringContainsString('/nonexistent/core', $e->getMessage());
+                }
+            }
         } finally {
             putenv(\Sussurrante\Whisper\Core\Pin::ENV);
             $release->remove();
         }
-    }
-
-    public function test_the_process_adapter_is_not_available_yet(): void
-    {
-        $whisper = Whisper::create(adapter: 'process', model: '/m.bin');
-
-        $this->expectException(NativeCoreException::class);
-        $whisper->preload();
     }
 
     public function test_an_unknown_adapter_name_is_invalid_options(): void
@@ -62,17 +58,6 @@ final class CreationTest extends TestCase
     {
         $names = array_map(fn(\ReflectionParameter $p) => $p->getName(), (new \ReflectionMethod(Whisper::class, 'transcribe'))->getParameters());
         $this->assertSame(['audio', 'model', 'language', 'prompt', 'threads', 'timeout'], $names);
-    }
-
-    public function test_the_process_adapter_error_names_its_ticket(): void
-    {
-        try {
-            Whisper::create(adapter: 'process', model: '/m.bin')->preload();
-            $this->fail('expected NativeCoreException');
-        } catch (NativeCoreException $e) {
-            $this->assertSame(ErrorCategory::AdapterUnavailable, $e->category());
-            $this->assertStringContainsString('#44', $e->getMessage());
-        }
     }
 
     public function test_a_whisper_cannot_be_cloned_because_a_clone_would_share_the_model_handle(): void
