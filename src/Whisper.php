@@ -125,6 +125,10 @@ final class Whisper implements Transcriber
         ?int $threads = null,
         ?float $timeout = null,
     ): Transcript {
+        if (! function_exists('hrtime')) {
+            // Both adapters time the call with it.
+            throw Failure::of(ErrorCategory::AdapterUnavailable, 'hrtime is disabled in this PHP (`disable_functions`): neither adapter can time a transcription without it');
+        }
         $started = hrtime(true);
         $timeout ??= $this->timeout;
         $audio = is_string($audio) ? Audio::file($audio) : $audio;

@@ -217,7 +217,7 @@ final class Core
         }
         clearstatcache();
         if (! is_executable("$dir/" . CoreFiles::CLI)) {
-            throw Failure::of(ErrorCategory::CoreVerificationFailed, "$dir/" . CoreFiles::CLI . ' is not executable: run `' . self::COMMAND . '`');
+            throw Failure::of(ErrorCategory::CoreVerificationFailed, "$dir/" . CoreFiles::CLI . ' is not executable (is the cache directory on a `noexec` mount, or did the exec bit get lost?): run `' . self::COMMAND . '`, or point coreDir at a directory that allows execution');
         }
 
         return new VerifiedCli("$dir/" . CoreFiles::CLI, $cli, $pinned->files[CoreFiles::CLI]);
@@ -227,7 +227,7 @@ final class Core
      * What this worker has verified, by directory and file: the identity of the hashed file, the
      * hash it matched and, for the CLI, the descriptor it was hashed through.
      *
-     * @var array<string, array<string, array{id: string, sha: string, handle: resource|null}>>
+     * @var array<string, array<string, array{id: string, sha: string, handle: resource|null, racy: bool}>>
      */
     private static array $verified = [];
 
@@ -254,12 +254,13 @@ final class Core
         clearstatcache(true, $path);
         $known = self::$verified[$dir][$name] ?? null;
         $now = self::identity(@stat($path));
-        if ($known !== null && $known['sha'] === $expected && $known['id'] === $now
+        if ($known !== null && ! $known['racy'] && $known['sha'] === $expected && $known['id'] === $now
             && ($known['handle'] === null || self::identity(@fstat($known['handle'])) === $now)) {
             return $known['handle'];
         }
         // Not seen before, or changed since (or the pin changed): hash it again, through one descriptor.
         unset(self::$verified[$dir][$name]);
+        $hashedAt = time();
         $handle = @fopen($path, 'rb');
         $stat = $handle === false ? false : fstat($handle);
         if ($handle === false || $stat === false || ($stat['mode'] & 0170000) !== 0100000) {
@@ -274,7 +275,11 @@ final class Core
             throw Failure::of(ErrorCategory::CoreVerificationFailed, "$path does not match the SHA-256 this package pins for the Native core: it was replaced or damaged; run `" . self::COMMAND . '` to replace it');
         }
         // The identity of what was hashed (the descriptor's), so a swap since shows at the next job.
-        self::$verified[$dir][$name] = ['id' => self::identity($stat), 'sha' => $expected, 'handle' => $keepOpen ? $handle : null];
+        // Racy, as git has it: a file written within two seconds of being hashed could be written
+        // again, with the same size, inside the same second of mtime and ctime, and look unchanged.
+        // Its identity is not trusted; the next job hashes it again, until it has aged.
+        $racy = max($stat['mtime'], $stat['ctime']) >= $hashedAt - 2;
+        self::$verified[$dir][$name] = ['id' => self::identity($stat), 'sha' => $expected, 'handle' => $keepOpen ? $handle : null, 'racy' => $racy];
         $keepOpen || fclose($handle);
 
         return $keepOpen ? $handle : null;

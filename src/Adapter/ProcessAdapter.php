@@ -16,9 +16,15 @@ use Sussurrante\Whisper\Exception\Failure;
  * - **Verification.** `Core::verifiedCli()` before every job: a full hash once per worker, then an
  *   identity check per job (see there); the verified file is what runs (`VerifiedCli`).
  * - **No shell.** `proc_open` with an argument array. stdin is `/dev/null`.
- * - **Environment.** Inherited, unchanged. The CLI needs `PATH` to find an external decoder,
- *   `SUSSURRANTE_WHISPER_HIDE_CPU_FEATURES` is the core's own hook, and the host's OpenMP settings
- *   mean to apply to the process adapter as they do to FFI (ADR 0004). Nothing secret is added.
+ * - **Environment.** Inherited, less what the CLI never reads and a secret may hide in: names holding
+ *   TOKEN, SECRET, PASSWORD, API_KEY, CREDENTIAL or ending in _KEY, `HF_*`, `HUGGING_FACE_*` and
+ *   every `SUSSURRANTE_WHISPER_*` but `HIDE_CPU_FEATURES` (the core's own hook). `PATH` stays (the CLI
+ *   finds an external decoder through it), and so do the host's OpenMP settings (ADR 0004) and
+ *   `LD_PRELOAD`/`LD_LIBRARY_PATH`, which act on both adapters alike: a host that sets them has chosen to.
+ * - **Arguments are visible.** The options (a prompt included) and the audio path are command-line
+ *   arguments, so `ps` and `/proc/<pid>/cmdline` show them to other local users unless the host mounts
+ *   `/proc` with `hidepid`. A host that cannot accept that uses the FFI adapter. One argument may not
+ *   exceed `MAX_ARGUMENT` bytes (`invalid_options`). A relative audio path is passed as `./path`.
  * - **Buffer input.** The CLI takes a file path only (no stdin, no buffer flag), so a buffer is
  *   written to a file in a private directory (0700, the file 0600, never named by the caller) that
  *   is removed in a `finally`. Only a PHP fatal error or a SIGKILL of the worker leaves it behind.
@@ -44,6 +50,16 @@ final class ProcessAdapter
 
     public const STDERR_TAIL = 8 * 1024;
 
+    /**
+     * One argument's limit: Linux refuses an argument of MAX_ARG_STRLEN (128 KiB, NUL included) with
+     * E2BIG; the total (ARG_MAX, 1 MiB on macOS) is far above what four arguments of this size make.
+     * A prompt is a few hundred tokens, so this refuses only what is not one.
+     */
+    public const MAX_ARGUMENT = 120_000;
+
+    /** Variables the CLI has no use for and a secret may hide in: not passed on. */
+    private const SECRET_NAME = '~(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|_KEY$|^KEY$|CREDENTIAL|^HF_|^HUGGING_?FACE_|^SUSSURRANTE_WHISPER_(?!HIDE_CPU_FEATURES$))~i';
+
     /** @var (callable(): void)|null */
     private static $beforeSpawn = null;
 
@@ -58,14 +74,33 @@ final class ProcessAdapter
 
     public function __construct(private readonly Core $core, private readonly int $maxStdout = self::MAX_STDOUT) {}
 
+    /**
+     * Every function the adapter calls. `scandir` and `posix_kill` are not here: the tree walk and
+     * the signals are best effort (`ProcessTree`), and `proc_terminate` ends the CLI itself.
+     */
+    private const FUNCTIONS = ['proc_open', 'proc_get_status', 'proc_close', 'proc_terminate', 'stream_select', 'stream_set_blocking', 'hrtime'];
+
     public static function usable(): bool
     {
-        return function_exists('proc_open');
+        return self::missingFunction() === null;
     }
 
     public static function unusableReason(): string
     {
-        return 'the process adapter needs proc_open, which is disabled in this PHP (`disable_functions`)';
+        $missing = self::missingFunction() ?? 'proc_open';
+
+        return "the process adapter needs $missing, which is disabled in this PHP (`disable_functions`)";
+    }
+
+    private static function missingFunction(): ?string
+    {
+        foreach (self::FUNCTIONS as $function) {
+            if (! function_exists($function)) {
+                return $function;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -88,6 +123,8 @@ final class ProcessAdapter
                 $spool = self::spool($audio->bytes);
             }
             $file = $spool ?? (string) $audio->path;
+            // The CLI reads a leading `--` as an option; the same file by a path that cannot be one.
+            $file = str_starts_with($file, '/') ? $file : "./$file";
             $expiresNs = null;
             if ($totalMs !== null) {
                 $remaining = $totalMs >= 1 ? $totalMs - intdiv(hrtime(true) - $startedNs, 1_000_000) : $totalMs;
@@ -98,6 +135,11 @@ final class ProcessAdapter
                 $expiresNs = $totalMs >= 1 ? hrtime(true) + $remaining * 1_000_000 : null;
             }
             $runJson = $run === [] ? '{}' : json_encode($run, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+            foreach (['options' => $optionsJson, 'run parameters' => $runJson, 'model path' => $model, 'audio path' => $file] as $what => $argument) {
+                if (strlen($argument) > self::MAX_ARGUMENT) {
+                    throw Failure::of(ErrorCategory::InvalidOptions, "the $what is " . strlen($argument) . ' bytes: the process adapter passes it as one command-line argument, and the operating system allows about 128 KiB for one (limit ' . self::MAX_ARGUMENT . ' bytes); use the ffi adapter for input that large');
+                }
+            }
             self::$beforeSpawn === null || (self::$beforeSpawn)();
 
             return $this->envelope($this->run($cli, ['transcribe', '--model', $model, '--options', $optionsJson, '--run', $runJson, $file], $expiresNs));
@@ -171,6 +213,9 @@ final class ProcessAdapter
             throw Failure::of(ErrorCategory::CoreCrashed, "the Native core's CLI died from signal {$result['signal']}$tail");
         }
         $exit = $result['exit'];
+        if ($exit === 127 && preg_match('~version `GLIBC_~', $result['stderr']) === 1) {
+            throw Failure::of(ErrorCategory::PlatformUnsupported, "this host's glibc is older than the Native core needs (glibc 2.28, ADR 0005): the loader refused the CLI$tail");
+        }
         if (in_array($exit, [126, 127], true) && trim($result['stdout']) === '') {
             throw Failure::of(ErrorCategory::AdapterUnavailable, "the Native core's CLI could not be executed (exit $exit)$tail");
         }
@@ -195,7 +240,8 @@ final class ProcessAdapter
         if ($descriptor !== null) {
             $spec[VerifiedCli::DESCRIPTOR] = $descriptor;
         }
-        $proc = @proc_open([$cli->execPath(), ...$args], $spec, $pipes);
+        $env = array_filter(getenv(), fn($value, $name) => is_string($value) && preg_match(self::SECRET_NAME, (string) $name) !== 1, ARRAY_FILTER_USE_BOTH);
+        $proc = @proc_open([$cli->execPath(), ...$args], $spec, $pipes, null, $env);
         if (! is_resource($proc)) {
             throw Failure::of(ErrorCategory::AdapterUnavailable, "the Native core's CLI could not be started: proc_open failed on {$cli->path}");
         }
@@ -270,6 +316,11 @@ final class ProcessAdapter
         } finally {
             foreach ($open as $pipe) {
                 is_resource($pipe) && fclose($pipe);
+            }
+            // Whatever happened above (an exception included), the CLI itself must be gone before
+            // proc_close waits for it: proc_terminate needs nothing but proc_open.
+            if (proc_get_status($proc)['running']) {
+                @proc_terminate($proc, 9);
             }
             // A closed child's status was read above (proc_close would answer -1 for it).
             proc_close($proc);

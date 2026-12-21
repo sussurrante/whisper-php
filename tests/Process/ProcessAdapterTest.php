@@ -222,6 +222,8 @@ final class ProcessAdapterTest extends TestCase
     public function test_the_pinned_files_are_hashed_once_per_worker_and_not_again_while_they_are_unchanged(): void
     {
         $this->fake($this->echoOk());
+        // Files written within the last two seconds are not trusted by their stat identity (below).
+        sleep(3);
         $whisper = $this->whisper();
         $before = Core::hashedFiles();
 
@@ -232,6 +234,91 @@ final class ProcessAdapterTest extends TestCase
 
         $this->assertSame(2, $afterFirst - $before, 'the CLI and the library');
         $this->assertSame($afterFirst, Core::hashedFiles(), 'two more jobs, no more hashing');
+    }
+
+    public function test_a_file_changed_within_two_seconds_of_being_hashed_is_hashed_again_on_the_next_job(): void
+    {
+        // The racy window (as git has it): the files were just written, and a same-size write that
+        // keeps the inode and the second of mtime and ctime would look unchanged.
+        $this->fake($this->echoOk());
+        $whisper = $this->whisper();
+        $whisper->transcribe('/audio/a.wav');
+        $afterFirst = Core::hashedFiles();
+
+        $whisper->transcribe('/audio/a.wav');
+
+        $this->assertSame($afterFirst + 2, Core::hashedFiles(), 'both files were too fresh to trust and are hashed again');
+    }
+
+    public function test_the_child_gets_no_credentials_but_keeps_what_it_needs(): void
+    {
+        $this->fake('env > "$FAKE_RECORD/env"; ' . $this->echoOk());
+        putenv('HF_TOKEN=secret-token');
+        putenv('HUGGING_FACE_HUB_TOKEN=secret-token-2');
+        putenv('SUSSURRANTE_WHISPER_HIDE_CPU_FEATURES');
+        putenv('SUSSURRANTE_WHISPER_CACHE=/somewhere');
+        putenv('OMP_WAIT_POLICY=passive');
+        try {
+            $this->whisper()->transcribe('/audio/a.wav');
+        } finally {
+            putenv('HF_TOKEN');
+            putenv('HUGGING_FACE_HUB_TOKEN');
+            putenv('SUSSURRANTE_WHISPER_CACHE');
+            putenv('OMP_WAIT_POLICY');
+        }
+
+        $env = (string) $this->core->recorded('env');
+        $this->assertStringNotContainsString('secret-token', $env);
+        $this->assertStringNotContainsString('SUSSURRANTE_WHISPER_CACHE', $env);
+        $this->assertStringContainsString('OMP_WAIT_POLICY=passive', $env);
+        $this->assertStringContainsString('PATH=', $env, 'the CLI finds an external decoder through PATH');
+    }
+
+    public function test_hide_cpu_features_still_reaches_the_cli_it_is_the_cores_own_hook(): void
+    {
+        if (php_uname('m') !== 'x86_64') {
+            $this->markTestSkipped('hides an arm feature, which an x86-64 host does not need');
+        }
+        $this->fake('env > "$FAKE_RECORD/env"; ' . $this->echoOk());
+        putenv('SUSSURRANTE_WHISPER_HIDE_CPU_FEATURES=dotprod');
+        try {
+            $this->whisper()->transcribe('/audio/a.wav');
+        } finally {
+            putenv('SUSSURRANTE_WHISPER_HIDE_CPU_FEATURES');
+        }
+        $this->assertStringContainsString('SUSSURRANTE_WHISPER_HIDE_CPU_FEATURES=dotprod', (string) $this->core->recorded('env'));
+    }
+
+    public function test_a_relative_path_that_starts_with_dashes_reaches_the_cli_as_a_path_not_an_option(): void
+    {
+        $this->fake('for f; do :; done; printf "%s" "$f" > "$FAKE_RECORD/last"; ' . $this->echoOk());
+
+        $this->whisper()->transcribe('--x.wav');
+        $this->assertSame('./--x.wav', $this->core->recorded('last'));
+
+        $this->whisper()->transcribe('/abs/--x.wav');
+        $this->assertSame('/abs/--x.wav', $this->core->recorded('last'));
+    }
+
+    public function test_an_option_too_big_for_one_argument_is_invalid_options_before_any_exec(): void
+    {
+        $this->fake('touch "$FAKE_RECORD/ran"; ' . $this->echoOk());
+
+        try {
+            $this->whisper()->transcribe('/audio/a.wav', prompt: str_repeat('a', 200_000));
+            $this->fail('expected invalid_options');
+        } catch (WhisperException $e) {
+            $this->assertSame(ErrorCategory::InvalidOptions, $e->category());
+            $this->assertStringContainsString('process adapter', $e->getMessage());
+        }
+        $this->assertNull($this->core->recorded('ran'));
+    }
+
+    public function test_exit_127_with_a_glibc_version_complaint_is_platform_unsupported(): void
+    {
+        $this->fake('echo "./sussurrante-whisper: /lib64/libc.so.6: version \`GLIBC_2.28\' not found (required by ./sussurrante-whisper)" >&2; exit 127');
+
+        $this->assertSame(ErrorCategory::PlatformUnsupported, $this->category(fn() => $this->whisper()->transcribe('/audio/a.wav')));
     }
 
     public function test_the_kill_works_without_ext_posix_too(): void
@@ -326,6 +413,7 @@ final class ProcessAdapterTest extends TestCase
         } catch (WhisperException $e) {
             $this->assertSame(ErrorCategory::CoreVerificationFailed, $e->category());
             $this->assertStringContainsString('not executable', $e->getMessage());
+            $this->assertStringContainsString('noexec', $e->getMessage());
         }
     }
 

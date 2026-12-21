@@ -46,7 +46,7 @@ final class AdapterChoiceTest extends TestCase
      * @param  array<string, string>  $env
      * @return array{int, string} exit code and everything it printed
      */
-    private function php(array $ini, string $script, array $env = [], bool $bare = false): array
+    private function php(array $ini, string $script, array $env = [], bool $bare = false, int $limit = 0): array
     {
         $file = sys_get_temp_dir() . '/whisper-choice-' . bin2hex(random_bytes(4)) . '.php';
         file_put_contents($file, '<?php require ' . var_export(dirname(__DIR__, 2) . '/vendor/autoload.php', true) . ";\n"
@@ -64,7 +64,24 @@ final class AdapterChoiceTest extends TestCase
         }
         $command[] = $file;
         $proc = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $env + getenv());
-        $out = (string) stream_get_contents($pipes[1]) . (string) stream_get_contents($pipes[2]);
+        if ($limit > 0) {
+            // A subprocess that hangs (the very thing under test) must fail the test, not the suite.
+            stream_set_blocking($pipes[1], false);
+            stream_set_blocking($pipes[2], false);
+            $out = '';
+            $until = microtime(true) + $limit;
+            while (proc_get_status($proc)['running'] && microtime(true) < $until) {
+                $out .= (string) stream_get_contents($pipes[1]) . (string) stream_get_contents($pipes[2]);
+                usleep(20000);
+            }
+            $out .= (string) stream_get_contents($pipes[1]) . (string) stream_get_contents($pipes[2]);
+            if (proc_get_status($proc)['running']) {
+                proc_terminate($proc, 9);
+                $out .= '[the subprocess hung and was killed]';
+            }
+        } else {
+            $out = (string) stream_get_contents($pipes[1]) . (string) stream_get_contents($pipes[2]);
+        }
         $code = proc_close($proc);
         @unlink($file);
 
@@ -109,6 +126,53 @@ final class AdapterChoiceTest extends TestCase
         $child = (int) trim((string) $this->core->recorded('child'));
         $this->assertGreaterThan(1, $child);
         $this->assertFileDoesNotExist("/proc/$child/exe", 'the child is gone');
+    }
+
+    public function test_an_explicit_ffi_with_ffi_disabled_says_which_setting_is_off(): void
+    {
+        if (! extension_loaded('ffi')) {
+            $this->markTestSkipped('with no ext-ffi the message names the extension instead');
+        }
+        $this->fake();
+
+        [, $out] = $this->php(['ffi.enable=0'], $this->create('ffi') . 'try { $w->transcribe("/a.wav"); } catch (Sussurrante\Whisper\Exception\WhisperException $e) { echo $e->getMessage(); }');
+
+        $this->assertStringContainsString('ffi.enable is "0"', $out);
+        $this->assertStringNotContainsString('(it is', $out);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function functionsTheAdapterCalls(): iterable
+    {
+        foreach (['proc_open', 'proc_get_status', 'proc_close', 'proc_terminate', 'stream_select', 'stream_set_blocking', 'hrtime'] as $function) {
+            yield $function => [$function];
+        }
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('functionsTheAdapterCalls')]
+    public function test_a_function_the_process_adapter_needs_being_disabled_is_adapter_unavailable_naming_it(string $function): void
+    {
+        $this->fake();
+
+        [$code, $out] = $this->php(['disable_functions=' . $function], $this->create('process') . 'try { $w->transcribe("/a.wav"); echo "transcribed"; } catch (Sussurrante\Whisper\Exception\WhisperException $e) { echo $e->category()->value, ": ", $e->getMessage(); }');
+
+        $this->assertStringStartsWith('adapter_unavailable: ', $out, "exit $code: $out");
+        $this->assertStringContainsString($function, $out);
+        $this->assertNull($this->core->recorded('exec-ed'));
+    }
+
+    public function test_the_hard_timeout_holds_with_posix_kill_scandir_and_the_kill_binary_unavailable(): void
+    {
+        // No posix_kill, no way to list processes, and no PATH to find `kill` by: only proc_terminate is left.
+        $this->fake('/bin/sleep 300 & echo $! > "$FAKE_RECORD/child"; wait');
+        $started = microtime(true);
+
+        [$code, $out] = $this->php(['disable_functions=posix_kill,scandir'], $this->create('process') . 'try { $w->transcribe("/a.wav", timeout: 0.5); } catch (Sussurrante\Whisper\Exception\WhisperException $e) { echo $e->category()->value; }', ['PATH' => ''], bare: false, limit: 20);
+
+        $this->assertSame('timeout', $out, "exit $code");
+        $this->assertLessThan(10.0, microtime(true) - $started);
+        $child = (int) trim((string) $this->core->recorded('child'));
+        $child > 1 && @posix_kill($child, 9);
     }
 
     public function test_the_choice_is_logged_once_per_process(): void

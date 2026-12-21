@@ -8,7 +8,9 @@ namespace Sussurrante\Whisper\Adapter;
  * Ends a process and everything it started. PHP's `proc_open` cannot put the child in a group of
  * its own (no `setsid`, no `setpgid`: upstream.md), so `kill(-pid)` is not available and the
  * tree is found by walking parent pids: freeze every member (SIGSTOP, so none forks on while it is
- * counted), repeat until no new member appears, then SIGKILL all of them. A process that was
+ * counted), repeat until no new member appears (at most 5 rounds), then SIGKILL all of them. Limits,
+ * also in ADR 0002: a pid can be reused between the walk and the signal, and a process can fork
+ * between a round and its freeze. A process that was
  * started and then left the tree (a daemon whose parent died first) is out of reach; the CLI's
  * external decoder is in its own group and reads a pipe the CLI owned, so it ends on EPIPE.
  *
@@ -24,7 +26,19 @@ final class ProcessTree
         self::$withoutPosix = $without;
     }
 
+    /**
+     * Best effort, and never throws: a PHP with `scandir` or `posix_kill` disabled, or no `kill`
+     * binary, kills less of the tree, and the caller ends the root itself with `proc_terminate`.
+     */
     public static function kill(int $root): void
+    {
+        try {
+            self::killTree($root);
+        } catch (\Throwable) {
+        }
+    }
+
+    private static function killTree(int $root): void
     {
         $members = [$root];
         for ($round = 0; $round < 5; $round++) {
@@ -124,7 +138,13 @@ final class ProcessTree
 
             return;
         }
-        self::capture(['kill', "-$name", (string) $pid]);
+        foreach (['/bin/kill', '/usr/bin/kill'] as $kill) {
+            if (is_executable($kill)) {
+                self::capture([$kill, "-$name", (string) $pid]);
+
+                return;
+            }
+        }
     }
 
     /** @param  list<string>  $command */

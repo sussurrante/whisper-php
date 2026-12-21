@@ -109,7 +109,7 @@ final class FfiAdapter
         return match (true) {
             ! extension_loaded('ffi') => 'the ffi adapter needs ext-ffi, which is not loaded',
             self::$forcedUnavailable => 'the ffi adapter was switched off',
-            default => 'the ffi adapter needs `ffi.enable` to allow FFI here (it is "' . ini_get('ffi.enable') . '" in the ' . PHP_SAPI . ' SAPI: "1", or "preload" in the CLI)',
+            default => 'the ffi adapter is not allowed here: ffi.enable is "' . ini_get('ffi.enable') . '" and the ' . PHP_SAPI . ' SAPI needs "1" (or "preload", which allows the CLI only)',
         };
     }
 
