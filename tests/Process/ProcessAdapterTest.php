@@ -465,15 +465,15 @@ final class ProcessAdapterTest extends TestCase
 
     private static function alive(int $pid): bool
     {
-        if (! is_dir('/proc/self')) {
-            return posix_kill($pid, 0);
-        }
-        $stat = @file_get_contents("/proc/$pid/stat");
-        if ($stat === false) {
-            return false;
-        }
+        if (is_dir('/proc/self')) {
+            $stat = @file_get_contents("/proc/$pid/stat");
 
-        // A zombie is dead; it only waits for its reaper.
-        return ! str_contains($stat, ') Z');
+            // A zombie is dead; it only waits for its reaper.
+            return $stat !== false && ! str_contains($stat, ') Z');
+        }
+        // macOS has no /proc: `kill -0` counts a zombie (an orphan waiting for launchd) as alive, `ps` says Z.
+        $state = trim((string) shell_exec('ps -o stat= -p ' . $pid . ' 2>/dev/null'));
+
+        return $state !== '' && ! str_starts_with($state, 'Z');
     }
 }
