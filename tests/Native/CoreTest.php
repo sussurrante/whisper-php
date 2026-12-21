@@ -86,6 +86,8 @@ final class CoreTest extends TestCase
     #[RunInSeparateProcess]
     public function test_the_real_core_installed_from_the_mirror_transcribes(): void
     {
+        // CI points the whole suite at a core directory; this test is about the cache install.
+        putenv('SUSSURRANTE_WHISPER_CORE_DIR');
         $lib = CoreFiles::libraryFor(Target::host()->id);
         $cli = self::coreDir() . '/' . CoreFiles::CLI;
         $release = new CoreRelease([
