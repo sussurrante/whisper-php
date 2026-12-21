@@ -88,19 +88,19 @@ final class ProcessAdapter
                 $spool = self::spool($audio->bytes);
             }
             $file = $spool ?? (string) $audio->path;
-            $deadlineNs = null;
+            $expiresNs = null;
             if ($totalMs !== null) {
                 $remaining = $totalMs >= 1 ? $totalMs - intdiv(hrtime(true) - $startedNs, 1_000_000) : $totalMs;
                 if ($totalMs >= 1 && $remaining < 1) {
                     throw Failure::of(ErrorCategory::Timeout, 'the timeout elapsed before the transcription started');
                 }
                 $run['timeout_ms'] = $remaining;
-                $deadlineNs = $totalMs >= 1 ? hrtime(true) + $remaining * 1_000_000 : null;
+                $expiresNs = $totalMs >= 1 ? hrtime(true) + $remaining * 1_000_000 : null;
             }
             $runJson = $run === [] ? '{}' : json_encode($run, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
             self::$beforeSpawn === null || (self::$beforeSpawn)();
 
-            return $this->envelope($this->run($cli, ['transcribe', '--model', $model, '--options', $optionsJson, '--run', $runJson, $file], $deadlineNs));
+            return $this->envelope($this->run($cli, ['transcribe', '--model', $model, '--options', $optionsJson, '--run', $runJson, $file], $expiresNs));
         } finally {
             $spool === null || self::unspool($spool);
         }
@@ -182,13 +182,13 @@ final class ProcessAdapter
     }
 
     /**
-     * One CLI exec. Returns when the process has ended, the deadline passed (it is killed) or stdout
+     * One CLI exec. Returns when the process has ended, the Timeout expired (it is killed) or stdout
      * went over the cap (it is killed).
      *
      * @param  list<string>  $args
      * @return array{stdout: string, stderr: string, exit: ?int, signal: ?int, timedOut: bool, overflow: bool}
      */
-    private function run(VerifiedCli $cli, array $args, ?int $deadlineNs): array
+    private function run(VerifiedCli $cli, array $args, ?int $expiresNs): array
     {
         $spec = [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
         $descriptor = $cli->descriptor();
@@ -237,13 +237,13 @@ final class ProcessAdapter
                     break;
                 }
                 $now = hrtime(true);
-                if ($deadlineNs !== null && $now >= $deadlineNs) {
+                if ($expiresNs !== null && $now >= $expiresNs) {
                     $timedOut = true;
                     ProcessTree::kill($pid);
                     break;
                 }
                 $waitUs = 100_000;
-                $deadlineNs === null || $waitUs = max(0, min($waitUs, intdiv($deadlineNs - $now, 1000)));
+                $expiresNs === null || $waitUs = max(0, min($waitUs, intdiv($expiresNs - $now, 1000)));
                 if ($open === []) {
                     usleep(min($waitUs, 5000));
 

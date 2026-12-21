@@ -9,8 +9,9 @@
  *
  * Per case it compares the skip kind (`environment` or `not_applicable`), or `ok` with the whole
  * `result` (the Transcript, byte for byte as canonical JSON), or the error category. It ignores
- * what is run-dependent by definition: `diag` (timings, the adapter) and an error's message. The
- * `adapter` field must differ (it is how the two files are told apart). Exit 1 on any difference,
+ * what is run-dependent by definition: `diag` (timings) and an error's message. The `adapter`
+ * field must differ (it is how the two files are told apart), and a success's own `diag.adapter`
+ * must say the adapter its file claims (so a run that quietly used the other one fails). Exit 1 on any difference,
  * a case in one file only, or a duplicate.
  */
 
@@ -58,6 +59,16 @@ function outcome(array $row): string
 $nameA !== $nameB || throw new RuntimeException("both files are the '$nameA' adapter");
 
 $differences = [];
+// The `adapter` field of a line is only what the driver was told. A transcript's own Diagnostics say
+// which adapter ran: the core writes `ffi` or `process` into them (the CLI itself, for the process one).
+foreach ([$nameA => $a, $nameB => $b] as $name => $cases) {
+    foreach ($cases as $id => $row) {
+        $ran = $row['envelope']['diag']['adapter'] ?? null;
+        if (($row['envelope']['ok'] ?? false) === true && is_array($row['envelope']['diag'] ?? null) && $ran !== $name) {
+            $differences[] = "$id: the $name run's own diag says it ran through " . json_encode($ran);
+        }
+    }
+}
 foreach (array_unique([...array_keys($a), ...array_keys($b)]) as $id) {
     if (! isset($a[$id]) || ! isset($b[$id])) {
         $differences[] = "$id: only in the " . (isset($a[$id]) ? $nameA : $nameB) . ' run';

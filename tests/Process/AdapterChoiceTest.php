@@ -32,10 +32,10 @@ final class AdapterChoiceTest extends TestCase
         $this->core = null;
     }
 
-    private function fake(): FakeCore
+    private function fake(?string $body = null): FakeCore
     {
         // The marker says the CLI was exec'd at all, whatever the job did.
-        return $this->core = new FakeCore('touch "$FAKE_RECORD/exec-ed"; echo \'' . FakeCore::OK . '\'');
+        return $this->core = new FakeCore($body ?? 'touch "$FAKE_RECORD/exec-ed"; echo \'' . FakeCore::OK . '\'');
     }
 
     /**
@@ -96,6 +96,19 @@ final class AdapterChoiceTest extends TestCase
         $this->assertSame(0, $code, $out);
         $this->assertStringContainsString('bool(false)', $out, 'ext-ffi is not loaded');
         $this->assertStringEndsWith('process|hello', $out);
+    }
+
+    public function test_a_timeout_kills_the_cli_and_its_child_in_a_php_with_only_the_core_extensions(): void
+    {
+        // `php -n` has no ctype, posix or mbstring-less surprises: the kill path must not need them.
+        $this->fake('sleep 300 & echo $! > "$FAKE_RECORD/child"; wait');
+
+        [$code, $out] = $this->php([], $this->create('process') . 'try { $w->transcribe("/a.wav", timeout: 0.5); } catch (Sussurrante\Whisper\Exception\WhisperException $e) { echo $e->category()->value; }', bare: true);
+
+        $this->assertSame('timeout', $out, "exit $code");
+        $child = (int) trim((string) $this->core->recorded('child'));
+        $this->assertGreaterThan(1, $child);
+        $this->assertFileDoesNotExist("/proc/$child/exe", 'the child is gone');
     }
 
     public function test_the_choice_is_logged_once_per_process(): void

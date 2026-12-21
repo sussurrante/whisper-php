@@ -44,7 +44,7 @@ final class VerifiedLibrary
         }
         $want = fstat($handle);
         foreach (scandir('/proc/self/fd') ?: [] as $entry) {
-            if (! ctype_digit($entry)) {
+            if (preg_match('~^\d+$~', $entry) !== 1) {
                 continue;
             }
             $have = @stat("/proc/self/fd/$entry");

@@ -94,7 +94,7 @@ final class ProcessTree
         $map = [];
         if (is_dir('/proc/self')) {
             foreach (scandir('/proc') ?: [] as $entry) {
-                if (! ctype_digit($entry)) {
+                if (preg_match('~^\d+$~', $entry) !== 1) {
                     continue;
                 }
                 $stat = @file_get_contents("/proc/$entry/stat");

@@ -92,7 +92,7 @@ final class Whisper implements Transcriber
         if (! in_array($adapter, ['auto', 'ffi', 'process'], true)) {
             throw Failure::of(ErrorCategory::InvalidOptions, "unknown adapter '$adapter': expected auto, ffi or process");
         }
-        if (is_string($ffmpeg) && ! mb_check_encoding($ffmpeg, 'UTF-8')) {
+        if (is_string($ffmpeg) && ! preg_match('//u', $ffmpeg)) {
             throw Failure::of(ErrorCategory::InvalidOptions, 'the ffmpeg path is not valid UTF-8');
         }
         if ($ffmpeg === '') {
@@ -269,6 +269,7 @@ final class Whisper implements Transcriber
         if (FfiAdapter::usable()) {
             try {
                 $this->openFfi();
+                $this->announce('using the ffi adapter');
 
                 return $this->chosen = 'ffi';
             } catch (WhisperException $e) {
