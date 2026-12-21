@@ -136,6 +136,7 @@ final class FakeTranscriberTest extends TestCase
     public function test_a_path_with_a_nul_byte_is_invalid_options_as_in_the_real_thing(): void
     {
         $this->expectException(InvalidUsage::class);
+        $this->expectExceptionMessage('Audio::bytes()');
         (new FakeTranscriber())->transcribe("/a\0.wav");
     }
 

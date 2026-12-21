@@ -7,6 +7,7 @@ namespace Sussurrante\Whisper;
 use Sussurrante\Whisper\Adapter\FfiAdapter;
 use Sussurrante\Whisper\Adapter\ProcessAdapter;
 use Sussurrante\Whisper\Core\Core;
+use Sussurrante\Whisper\Core\Target;
 use Sussurrante\Whisper\Exception\Failure;
 use Sussurrante\Whisper\Exception\WhisperException;
 use Sussurrante\Whisper\Models\CacheRoot;
@@ -130,6 +131,27 @@ final class Whisper implements Transcriber
         return $this->core;
     }
 
+    /** The target, the adapter `auto` would pick and why, and the core's install state. No side effect, never throws for them. */
+    public function environment(): Environment
+    {
+        try {
+            $target = Target::host()->id;
+        } catch (WhisperException) {
+            $target = null; // `core` carries the category and the message
+        }
+        $ffi = FfiAdapter::usable();
+        $process = ProcessAdapter::usable();
+        [$adapter, $reason] = match (true) {
+            $this->adapter === 'ffi' => $ffi ? ['ffi', 'configured'] : [null, FfiAdapter::unusableReason()],
+            $this->adapter === 'process' => $process ? ['process', 'configured'] : [null, ProcessAdapter::unusableReason()],
+            $ffi => ['ffi', 'auto: PHP can use FFI here'],
+            $process => ['process', 'auto: ' . FfiAdapter::unusableReason()],
+            default => [null, 'neither adapter can work here: ' . FfiAdapter::unusableReason() . '; and ' . ProcessAdapter::unusableReason()],
+        };
+
+        return new Environment($target, $adapter, $reason, $this->core->status());
+    }
+
     /** Model management: download, list, verify, prune (#19 Q13). */
     public function models(): Models
     {
@@ -173,6 +195,8 @@ final class Whisper implements Transcriber
             }
 
             // The CLI's own Diagnostics, `load_ms` included: it loaded the model inside this call.
+            $this->logWarnings($envelope['diag'] ?? []);
+
             return Transcript::fromArray($envelope['result'], $envelope['diag'] ?? []);
         }
         if ($total !== null) {
@@ -197,7 +221,20 @@ final class Whisper implements Transcriber
         // spec's load_ms (null if already loaded) is the SDK's own measurement.
         $diagnostics = array_replace($envelope['diag'] ?? [], ['load_ms' => $this->loadMs]);
 
+        $this->logWarnings($diagnostics);
+
         return Transcript::fromArray($envelope['result'], $diagnostics);
+    }
+
+    /** #19 Q16: the Diagnostics warnings also go to the logger, at `warning`. */
+    private function logWarnings(array $diagnostics): void
+    {
+        if ($this->logger === null || ! method_exists($this->logger, 'warning')) {
+            return;
+        }
+        foreach ($diagnostics['warnings'] ?? [] as $warning) {
+            $this->logger->warning("sussurrante/whisper: {$warning['code']}: {$warning['message']}");
+        }
     }
 
     /** @param  array<string, mixed>  $values */

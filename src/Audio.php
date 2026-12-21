@@ -20,7 +20,7 @@ final readonly class Audio
     public static function file(string $path): self
     {
         if (str_contains($path, "\0")) {
-            throw Failure::of(ErrorCategory::InvalidOptions, 'the audio path contains a NUL byte');
+            throw Failure::of(ErrorCategory::InvalidOptions, 'the audio path contains a NUL byte: a string is always a path; pass bytes held in memory as Audio::bytes()');
         }
 
         return new self($path, null);

@@ -68,16 +68,6 @@ final class CreationTest extends TestCase
         clone $whisper;
     }
 
-    public function test_the_audio_nul_byte_message_does_not_point_to_something_that_does_not_exist(): void
-    {
-        try {
-            Audio::file("a\0b");
-            $this->fail('expected InvalidUsage');
-        } catch (InvalidUsage $e) {
-            $this->assertStringNotContainsString('Audio::bytes', $e->getMessage());
-        }
-    }
-
     public function test_a_timeout_that_is_not_finite_is_invalid_options(): void
     {
         $whisper = Whisper::create(model: '/m.bin');
