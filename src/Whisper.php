@@ -199,7 +199,7 @@ final class Whisper implements Transcriber
             }
             // Target resolution, the install and the pinned hash come before any dlopen; nothing
             // here ever falls back to another adapter (platform_unsupported, cpu_unsupported).
-            $ffi = FfiAdapter::open($this->core->libraryDirectory());
+            $ffi = FfiAdapter::open($this->core->verifiedLibrary());
             $pinned = $this->core->pinnedVersion();
             $reported = $ffi->coreVersion();
             if ($reported !== $pinned) {

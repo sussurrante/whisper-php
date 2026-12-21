@@ -92,7 +92,7 @@ final class Cli
 
             return 1;
         }
-        fwrite($out, "Native core {$status->version} for " . ($status->target ?? 'this host') . ": {$status->state->value}\n");
+        fwrite($out, "Native core " . ($status->version ?? '(no pin)') . " for " . ($status->target ?? 'this host') . ": {$status->state->value}\n");
         $status->directory === null || fwrite($out, "directory: {$status->directory}\n");
         if ($status->message !== null) {
             fwrite($out, "{$status->error?->value}: {$status->message}\n");

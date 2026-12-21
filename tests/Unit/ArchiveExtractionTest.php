@@ -66,7 +66,7 @@ final class ArchiveExtractionTest extends TestCase
         $this->assertSame(['LICENSE', 'lib.so', 'sussurrante-whisper'], $names);
         $this->assertSame("cli\0bytes", file_get_contents($this->dir . '/out/sussurrante-whisper'));
         $this->assertSame(str_repeat('x', 1500), file_get_contents($this->dir . '/out/lib.so'));
-        $this->assertSame(0644, fileperms($this->dir . '/out/lib.so') & 0777, 'the archive does not choose the mode: the installer sets the CLI bit');
+        $this->assertSame(0600, fileperms($this->dir . '/out/lib.so') & 0777, 'the archive does not choose the mode: the installer sets the final modes');
     }
 
     /** @return iterable<string, array{string}> */
@@ -178,5 +178,96 @@ final class ArchiveExtractionTest extends TestCase
         file_put_contents($this->dir . '/a.tar.gz', gzencode($bytes));
 
         $this->assertRefused($this->dir . '/a.tar.gz');
+    }
+
+    public function test_a_name_with_a_nul_in_the_middle_is_refused(): void
+    {
+        $this->assertRefused($this->archive((new TarBuilder())->file("good\0.so", 'x')), 'entry');
+    }
+
+    public function test_a_nonzero_ustar_prefix_is_refused(): void
+    {
+        $this->assertRefused($this->archive((new TarBuilder())->entry('file', '0', 'x', prefix: '../../etc')), 'prefix');
+    }
+
+    public function test_a_nul_type_flag_is_refused(): void
+    {
+        $this->assertRefused($this->archive((new TarBuilder())->entry('file', "\0", 'x')), 'type');
+    }
+
+    public function test_data_after_the_end_marker_is_refused(): void
+    {
+        $bytes = (new TarBuilder())->file('a', 'x')->bytes() . str_pad('smuggled', 512, 'z');
+        file_put_contents($this->dir . '/a.tar.gz', gzencode($bytes));
+
+        $this->assertRefused($this->dir . '/a.tar.gz', 'after the end');
+    }
+
+    public function test_a_second_gzip_member_is_refused(): void
+    {
+        $first = gzencode((new TarBuilder())->file('a', 'x')->bytes());
+        $second = gzencode((new TarBuilder())->file('b', 'evil')->bytes());
+        file_put_contents($this->dir . '/a.tar.gz', $first . $second);
+
+        $this->assertRefused($this->dir . '/a.tar.gz');
+    }
+
+    public function test_an_empty_archive_is_refused(): void
+    {
+        $this->assertRefused($this->archive(new TarBuilder()), 'no entries');
+    }
+
+    public function test_names_that_differ_only_in_case_are_duplicates(): void
+    {
+        $this->assertRefused($this->archive((new TarBuilder())->file('Lib.so', '1')->file('lib.so', '2')), 'twice');
+    }
+
+    public function test_a_size_field_far_over_the_cap_is_refused_without_reading_on(): void
+    {
+        $tar = (new TarBuilder())->entry('big', '0', 'x', sizeField: '77777777777');
+
+        $this->assertRefused($this->archive($tar), 'cap');
+    }
+
+    public function test_a_planted_symlink_at_a_name_is_never_written_through(): void
+    {
+        file_put_contents($this->dir . '/victim', 'original');
+        symlink($this->dir . '/victim', $this->dir . '/out/a');
+        $a = $this->archive((new TarBuilder())->file('a', 'overwritten'));
+
+        try {
+            (new Unpacker())->unpack($a, $this->dir . '/out');
+            $this->fail('expected a refusal');
+        } catch (WhisperException $e) {
+            $this->assertSame(ErrorCategory::CacheUnusable, $e->category());
+        }
+        $this->assertSame('original', file_get_contents($this->dir . '/victim'));
+        $this->assertTrue(is_link($this->dir . '/out/a'), 'the planted entry is left alone, not followed');
+    }
+
+    public function test_a_planted_dangling_symlink_is_not_created_through(): void
+    {
+        symlink($this->dir . '/not-yet', $this->dir . '/out/a');
+        $a = $this->archive((new TarBuilder())->file('a', 'x'));
+
+        try {
+            (new Unpacker())->unpack($a, $this->dir . '/out');
+            $this->fail('expected a refusal');
+        } catch (WhisperException) {
+        }
+        $this->assertFileDoesNotExist($this->dir . '/not-yet');
+    }
+
+    public function test_files_are_created_private_whatever_the_umask(): void
+    {
+        $a = $this->archive((new TarBuilder())->file('lib.so', 'x'));
+        $before = umask(0);
+        try {
+            (new Unpacker())->unpack($a, $this->dir . '/out');
+        } finally {
+            umask($before);
+        }
+
+        $this->assertSame(0600, fileperms($this->dir . '/out/lib.so') & 0777, 'the installer decides the final modes');
     }
 }

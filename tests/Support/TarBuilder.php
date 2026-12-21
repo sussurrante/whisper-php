@@ -15,12 +15,12 @@ final class TarBuilder
         return $this->entry($name, '0', $content, $mode);
     }
 
-    public function entry(string $name, string $type, string $content = '', int $mode = 0644, string $link = '', ?int $declaredSize = null, bool $badChecksum = false): self
+    public function entry(string $name, string $type, string $content = '', int $mode = 0644, string $link = '', ?int $declaredSize = null, bool $badChecksum = false, string $prefix = '', ?string $sizeField = null): self
     {
         $header = str_pad($name, 100, "\0")
             . sprintf('%07o', $mode) . "\0" . sprintf('%07o', 0) . "\0" . sprintf('%07o', 0) . "\0"
-            . sprintf('%011o', $declaredSize ?? strlen($content)) . "\0" . sprintf('%011o', 0) . "\0"
-            . '        ' . $type . str_pad($link, 100, "\0") . "ustar\0" . '00' . str_repeat("\0", 32 + 32 + 8 + 8 + 155 + 12);
+            . ($sizeField ?? sprintf('%011o', $declaredSize ?? strlen($content))) . "\0" . sprintf('%011o', 0) . "\0"
+            . '        ' . $type . str_pad($link, 100, "\0") . "ustar\0" . '00' . str_repeat("\0", 32 + 32 + 8 + 8) . str_pad($prefix, 155, "\0") . str_repeat("\0", 12);
         $sum = array_sum(array_map('ord', str_split($header)));
         $header = substr($header, 0, 148) . sprintf('%06o', $badChecksum ? $sum + 1 : $sum) . "\0 " . substr($header, 156);
         $this->blocks[] = $header;

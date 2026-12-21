@@ -20,7 +20,7 @@ final class CliTest extends TestCase
     }
 
     /** The variables a test changes; each goes back to what the environment had. */
-    private const ENVIRONMENT = ['SUSSURRANTE_WHISPER_CORE_DIR', 'SUSSURRANTE_WHISPER_MIRROR', 'SUSSURRANTE_WHISPER_CORE_PIN'];
+    private const ENVIRONMENT = ['SUSSURRANTE_WHISPER_CORE_DIR', 'SUSSURRANTE_WHISPER_MIRROR', 'SUSSURRANTE_WHISPER_TEST_PIN'];
 
     /** @var array<string, string|false> */
     private array $saved = [];

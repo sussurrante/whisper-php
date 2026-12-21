@@ -123,16 +123,33 @@ final class TargetTest extends TestCase
         $this->assertSame(ErrorCategory::PlatformUnsupported, $category);
     }
 
-    public function test_an_unreadable_cpuinfo_on_linux_is_cpu_unsupported_not_a_silent_pass(): void
+    public function test_an_unreadable_cpuinfo_leaves_the_check_to_the_core_which_checks_the_cpu_itself(): void
     {
-        try {
-            Target::resolve('Linux', 'x86_64', 'glibc', '2.39', self::cpuinfo('empty'));
-            $this->fail('expected cpu_unsupported');
-        } catch (WhisperException $e) {
-            $this->assertSame(ErrorCategory::CpuUnsupported, $e->category());
-            $this->assertStringContainsString('could not be read', $e->getMessage());
-            $this->assertStringNotContainsString('lacks', $e->getMessage(), 'it must not claim the CPU lacks features it never saw');
-        }
+        // The core checks the CPU in Rust before any ggml call and reports cpu_unsupported through
+        // `Model::load` (ADR 0005); the PHP pre-check cannot answer, so it does not guess.
+        $this->assertSame('linux-x86_64-v3', Target::resolve('Linux', 'x86_64', 'glibc', '2.39', self::cpuinfo('empty'))->id);
+        $this->assertSame('linux-arm64-v8.2', Target::resolve('Linux', 'aarch64', 'glibc', '2.39', '')->id);
+    }
+
+    public function test_hidden_features_still_apply_when_cpuinfo_is_unreadable(): void
+    {
+        $this->assertSame(ErrorCategory::CpuUnsupported, self::category(fn() => Target::resolve('Linux', 'x86_64', 'glibc', '2.39', '', hide: 'bmi2')));
+    }
+
+    /** @return iterable<string, array{string, ?string}> */
+    public static function mapsFixtures(): iterable
+    {
+        yield 'glibc, with an unrelated path that says musl' => ['glibc-with-a-musl-path', 'glibc'];
+        yield 'musl' => ['musl', 'musl'];
+        yield 'a libc.musl file name' => ['musl-libc-name', 'musl'];
+    }
+
+    #[DataProvider('mapsFixtures')]
+    public function test_the_libc_comes_from_the_loaders_in_the_process_maps_not_from_any_path_that_says_musl(string $fixture, string $expected): void
+    {
+        $maps = (string) file_get_contents(__DIR__ . "/../fixtures/maps/$fixture.txt");
+
+        $this->assertSame($expected, Target::libcFromMaps($maps));
     }
 
     public function test_the_hide_variable_the_core_honours_removes_features_from_a_cpu_that_has_them(): void

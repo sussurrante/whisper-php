@@ -13,7 +13,9 @@ use Sussurrante\Whisper\Exception\Failure;
  * and anything else is refused, not skipped. No path traversal, no absolute or nested name, no
  * symlink, hard link, device, fifo, directory or extended header, no duplicate name, and caps on
  * the size of a file, the total and the entry count (a decompression bomb stops at the cap).
- * Written files get mode 0644 whatever the archive says: the installer sets the CLI's exec bit.
+ * Files are created 0600 whatever the archive or the umask says (the installer sets the final
+ * modes), never through a path entry that already exists (a planted symlink), and the data must
+ * end at the end marker: zero padding only, so a second gzip member or appended bytes are refused.
  * A refusal removes what was written.
  *
  * @internal
@@ -35,6 +37,9 @@ final class Unpacker
         'K' => 'an extended header',
         'S' => 'a sparse file',
     ];
+
+    /** More zero padding than this after the end marker is not a tar's block padding. */
+    private const MAX_PADDING = 1024 * 1024;
 
     public function __construct(
         private readonly int $maxFileBytes = 256 * 1024 * 1024,
@@ -67,6 +72,10 @@ final class Unpacker
                     throw $this->refuse('the archive is truncated: it has no end marker');
                 }
                 if (strspn($header, "\0") === self::BLOCK) {
+                    $this->requireNothingAfterTheEnd($stream);
+                    if ($seen === []) {
+                        throw $this->refuse('the archive has no entries');
+                    }
                     break;
                 }
                 if (count($seen) >= $this->maxEntries) {
@@ -77,33 +86,43 @@ final class Unpacker
                 if (isset(self::REFUSED_TYPES[$type])) {
                     throw $this->refuse("entry '$label' is " . self::REFUSED_TYPES[$type] . ': only regular files are accepted');
                 }
-                if ($type !== '0' && $type !== "\0") {
+                if ($type !== '0') {
                     throw $this->refuse("entry '$label' has the unsupported type '" . bin2hex($type) . "'");
                 }
                 if (! preg_match('~^[A-Za-z0-9][A-Za-z0-9._-]*$~D', $name) || str_contains($name, '..')) {
                     throw $this->refuse("entry '$label' is not a flat file name (no path, no traversal)");
                 }
-                if (isset($seen[$name])) {
-                    throw $this->refuse("entry '$name' appears twice");
+                $folded = strtolower($name);
+                if (isset($seen[$folded])) {
+                    throw $this->refuse("entry '$name' appears twice (names are compared without case: a case-insensitive filesystem would merge them)");
                 }
-                $seen[$name] = true;
+                $seen[$folded] = true;
                 if ($size > $this->maxFileBytes || $total + $size > $this->maxTotalBytes) {
                     throw $this->refuse("entry '$name' ($size bytes) is over the size cap");
                 }
                 $total += $size;
-                $out = @fopen("$dest/$name", 'xb');
+                // Never through an existing entry: PHP's 'x' mode would follow a dangling symlink.
+                if (file_exists("$dest/$name") || is_link("$dest/$name")) {
+                    throw Failure::of(ErrorCategory::CacheUnusable, "$dest/$name already exists: the staging directory must be empty");
+                }
+                $mask = umask(0077);
+                try {
+                    $out = @fopen("$dest/$name", 'xb');
+                } finally {
+                    umask($mask);
+                }
                 if ($out === false) {
                     throw Failure::of(ErrorCategory::CacheUnusable, "cannot create $dest/$name");
                 }
                 $written[] = $name;
                 try {
-                    @chmod("$dest/$name", 0644);
                     for ($left = $size; $left > 0; $left -= self::BLOCK) {
                         $block = $this->read($stream, self::BLOCK);
                         if ($block === null) {
                             throw $this->refuse("the archive is truncated inside '$name'");
                         }
-                        if (fwrite($out, substr($block, 0, min($left, self::BLOCK))) === false) {
+                        $part = substr($block, 0, min($left, self::BLOCK));
+                        if (fwrite($out, $part) !== strlen($part)) {
                             throw Failure::of(ErrorCategory::InsufficientDiskSpace, "writing $dest/$name failed (disk full?)");
                         }
                     }
@@ -122,6 +141,22 @@ final class Unpacker
         sort($written);
 
         return $written;
+    }
+
+    /** Past the end marker only zero padding is allowed, and not much of it. */
+    private function requireNothingAfterTheEnd(mixed $stream): void
+    {
+        $seen = 0;
+        while (! gzeof($stream)) {
+            $chunk = gzread($stream, 8192);
+            if ($chunk === false || $chunk === '') {
+                break;
+            }
+            $seen += strlen($chunk);
+            if (strspn($chunk, "\0") !== strlen($chunk) || $seen > self::MAX_PADDING) {
+                throw $this->refuse('there is data after the end marker (another gzip member, or bytes appended)');
+            }
+        }
     }
 
     private function refuse(string $why): \Throwable
@@ -164,6 +199,9 @@ final class Unpacker
         $name = rtrim(substr($header, 0, 100), "\0");
         if (strlen($name) === 100) {
             throw $this->refuse('an entry name fills the whole 100-byte field: it may be cut');
+        }
+        if (strspn(substr($header, 345, 155), "\0") !== 155) {
+            throw $this->refuse("entry '$name' has a ustar name prefix: names must be flat");
         }
         $sizeField = rtrim(substr($header, 124, 12), "\0 ");
         if ($sizeField === '' || ! preg_match('~^[0-7]+$~', $sizeField)) {

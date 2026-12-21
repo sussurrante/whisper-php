@@ -32,9 +32,6 @@ final class Core
 
     private const COMMAND = 'vendor/bin/sussurrante-whisper install';
 
-    /** @var array<string, true> files already verified in this process, by path and pinned hash */
-    private static array $verified = [];
-
     public function __construct(
         private readonly ?string $cacheRoot = null,
         private readonly ?string $mirror = null,
@@ -45,7 +42,12 @@ final class Core
     /** The state of the Native core for this host, without throwing for anything it can describe. */
     public function status(): CoreStatus
     {
-        $pin = Pin::load();
+        try {
+            $pin = Pin::load();
+        } catch (WhisperException $e) {
+            // A development checkout has no pin file: that is a state to report (`whisper:doctor`), not a crash.
+            return new CoreStatus(CoreState::Unpinned, null, null, null, $e->category(), $e->getMessage());
+        }
         try {
             $target = Target::host();
         } catch (WhisperException $e) {
@@ -99,8 +101,13 @@ final class Core
         if ($lock === false) {
             throw Failure::of(ErrorCategory::CacheUnusable, "cannot open the install lock in $versionDir");
         }
-        flock($lock, LOCK_EX);
+        if (! flock($lock, LOCK_EX)) {
+            fclose($lock);
+            throw Failure::of(ErrorCategory::CacheUnusable, "cannot take the install lock in $versionDir");
+        }
         $scratch = [];
+        // Everything written while installing is private until it is verified and named.
+        $mask = umask(0077);
         try {
             // Under the lock: a second installer that waited finds the first one's result.
             $status = $this->status();
@@ -109,17 +116,24 @@ final class Core
 
                 return $status;
             }
+            $this->sweep($versionDir, $target->id);
             $suffix = bin2hex(random_bytes(4));
             $archive = "$versionDir/.{$target->id}.download-$suffix";
             $staging = "$versionDir/.{$target->id}.staging-$suffix";
             $scratch = [$archive, $staging];
+            $this->say("downloading {$pinned->asset} to $archive");
             $this->download($pin->assetUrl($this->base(), $pinned), $pinned, $archive, $onProgress);
-            if (! @mkdir($staging, 0777)) {
+            if (! @mkdir($staging, 0700)) {
                 throw Failure::of(ErrorCategory::CacheUnusable, "cannot create $staging");
             }
+            $this->say("unpacking into $staging");
             $names = (new Unpacker())->unpack($archive, $staging);
             $this->checkUnpacked($staging, $names, $pinned);
-            @chmod("$staging/" . CoreFiles::CLI, 0755);
+            // Verified: now the modes a shared install has, whatever the umask was.
+            foreach ($names as $name) {
+                @chmod("$staging/$name", $name === CoreFiles::CLI ? 0755 : 0644);
+            }
+            @chmod($staging, 0755);
             if (file_exists($final) || is_link($final)) {
                 // Something is there and did not verify: move it aside, never merge into it.
                 $old = "$versionDir/.{$target->id}.old-$suffix";
@@ -133,6 +147,7 @@ final class Core
             }
             $this->say("installed the Native core {$pin->coreVersion} for {$target->id} in $final");
         } finally {
+            umask($mask);
             foreach ($scratch as $path) {
                 self::remove($path);
             }
@@ -144,19 +159,37 @@ final class Core
     }
 
     /**
-     * The directory of the verified core library, for `dlopen`. Resolves the target first (so
-     * `platform_unsupported` and `cpu_unsupported` come before any load) and hashes the library
-     * against the pin once per process.
+     * The core library, hashed against the pin through a descriptor that stays open (see
+     * `VerifiedLibrary`). Resolves the target first, so `platform_unsupported` and `cpu_unsupported`
+     * come before anything is opened. The FFI adapter calls this when a `Whisper` first loads.
      */
-    public function libraryDirectory(): string
+    public function verifiedLibrary(): VerifiedLibrary
     {
         $target = Target::host();
         $pin = Pin::load();
         $pinned = $pin->forTarget($target->id);
         $dir = $this->directory($pin, $target);
-        $this->verifyFile($dir, CoreFiles::libraryFor($target->id), $pinned, once: true);
+        $name = CoreFiles::libraryFor($target->id);
+        $path = "$dir/$name";
+        $this->requireRegularFile($dir, $name);
+        $handle = @fopen($path, 'rb');
+        if ($handle === false || ! (($stat = fstat($handle)) !== false && ($stat['mode'] & 0170000) === 0100000)) {
+            throw Failure::of(ErrorCategory::CoreVerificationFailed, "$path cannot be opened to verify it");
+        }
+        $hash = hash_init('sha256');
+        hash_update_stream($hash, $handle);
+        if (! hash_equals($pinned->files[$name], hash_final($hash))) {
+            fclose($handle);
+            throw Failure::of(ErrorCategory::CoreVerificationFailed, "$path does not match the SHA-256 this package pins for the Native core: it was replaced or damaged; run `" . self::COMMAND . '` to replace it');
+        }
 
-        return $dir;
+        return new VerifiedLibrary($path, $handle);
+    }
+
+    /** The directory of the verified core library (the library is hashed; nothing stays open). */
+    public function libraryDirectory(): string
+    {
+        return dirname($this->verifiedLibrary()->path);
     }
 
     /** The path of the CLI, hashed against the pin on every call (for the process adapter, #44). */
@@ -199,14 +232,9 @@ final class Core
     }
 
     /** Hashes one pinned file: `core_not_installed` when absent, `core_verification_failed` when not what the pin says. */
-    private function verifyFile(string $dir, string $name, PinnedTarget $pinned, bool $once = false): void
+    private function requireRegularFile(string $dir, string $name): void
     {
         $path = "$dir/$name";
-        $expected = $pinned->files[$name] ?? throw Failure::of(ErrorCategory::Internal, "the pin has no hash for $name");
-        $key = "$path|$expected";
-        if ($once && isset(self::$verified[$key])) {
-            return;
-        }
         if (! file_exists($path) && ! is_link($path)) {
             $where = $this->override() !== null ? "$dir (SUSSURRANTE_WHISPER_CORE_DIR or coreDir)" : $dir;
 
@@ -215,6 +243,13 @@ final class Core
         if (is_link($path) || ! is_file($path)) {
             throw Failure::of(ErrorCategory::CoreVerificationFailed, "$path is not a regular file (a symlink or something else): it is never trusted; run `" . self::COMMAND . '`');
         }
+    }
+
+    private function verifyFile(string $dir, string $name, PinnedTarget $pinned): void
+    {
+        $path = "$dir/$name";
+        $expected = $pinned->files[$name] ?? throw Failure::of(ErrorCategory::Internal, "the pin has no hash for $name");
+        $this->requireRegularFile($dir, $name);
         $actual = @hash_file('sha256', $path);
         if ($actual === false) {
             throw Failure::of(ErrorCategory::CoreVerificationFailed, "$path cannot be read to verify it");
@@ -222,7 +257,16 @@ final class Core
         if (! hash_equals($expected, $actual)) {
             throw Failure::of(ErrorCategory::CoreVerificationFailed, "$path does not match the SHA-256 this package pins for the Native core: it was replaced or damaged; run `" . self::COMMAND . '` to replace it');
         }
-        $once && self::$verified[$key] = true;
+    }
+
+    /** Scratch left by an installer that died: we hold the lock, so nothing else is working here. */
+    private function sweep(string $versionDir, string $targetId): void
+    {
+        foreach (scandir($versionDir) ?: [] as $entry) {
+            if (preg_match('~^\.' . preg_quote($targetId, '~') . '\.(download|staging|old)-[0-9a-f]+$~', $entry)) {
+                self::remove("$versionDir/$entry");
+            }
+        }
     }
 
     /** @param  list<string>  $names */

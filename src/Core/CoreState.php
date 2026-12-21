@@ -15,6 +15,9 @@ enum CoreState: string
     /** Something is there and it is not what the pin says: replaced, damaged or half-written. */
     case Corrupt = 'corrupt';
 
+    /** The package carries no pin file (a development checkout), so there is nothing to check against. */
+    case Unpinned = 'unpinned';
+
     /** This host has no Native core target (`platform_unsupported` / `cpu_unsupported`). */
     case Unsupported = 'unsupported';
 }

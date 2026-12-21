@@ -24,7 +24,7 @@ final class InstallTest extends TestCase
     }
 
     /** The variables a test changes; each goes back to what the environment had. */
-    private const ENVIRONMENT = ['SUSSURRANTE_WHISPER_CORE_DIR', 'SUSSURRANTE_WHISPER_MIRROR', 'SUSSURRANTE_WHISPER_CORE_PIN'];
+    private const ENVIRONMENT = ['SUSSURRANTE_WHISPER_CORE_DIR', 'SUSSURRANTE_WHISPER_MIRROR', 'SUSSURRANTE_WHISPER_TEST_PIN'];
 
     /** @var array<string, string|false> */
     private array $saved = [];
@@ -373,5 +373,134 @@ final class InstallTest extends TestCase
         }
 
         $this->assertSame(CoreState::Installed, $status->state);
+    }
+
+    /** @return list<string> the scratch entries (download, staging, old) in the version directory */
+    private function scratch(): array
+    {
+        $dir = dirname($this->installed());
+
+        return array_values(array_filter(is_dir($dir) ? (scandir($dir) ?: []) : [], fn(string $e) => (bool) preg_match('~\.(download|staging|old)-~', $e)));
+    }
+
+    public function test_the_download_and_the_staging_directory_are_private_and_the_result_has_its_final_modes_whatever_the_umask(): void
+    {
+        $this->serve();
+        $seen = [];
+        $logger = new class ($seen) {
+            public function __construct(public array &$seen) {}
+
+            public function info(string $message): void
+            {
+                if (preg_match('~^(downloading|unpacking) .* (\S*\.(?:download|staging)-\w+)$~', $message, $m)) {
+                    $this->seen[$m[1]] = $m[2];
+                }
+            }
+        };
+        $core = Whisper::create(cacheRoot: $this->cache, mirror: $this->mirror->url(), logger: $logger)->core();
+        $modes = [];
+        $before = umask(0);
+        try {
+            $core->install(function () use (&$seen, &$modes) {
+                if (isset($seen['downloading']) && ! isset($modes['download'])) {
+                    $modes['download'] = fileperms($seen['downloading']) & 0777;
+                }
+            });
+        } finally {
+            umask($before);
+        }
+
+        $this->assertSame(0600, $modes['download'] ?? null, 'the download file');
+        $this->assertSame(0755, fileperms($this->installed()) & 0777);
+        $this->assertSame(0755, fileperms($this->installed() . '/' . CoreFiles::CLI) & 0777);
+        $this->assertSame(0644, fileperms($this->installed() . '/' . CoreFiles::libraryFor($this->release->target)) & 0777);
+        $this->assertSame(0644, fileperms($this->installed() . '/LICENSE') & 0777);
+    }
+
+    public function test_the_staging_directory_is_created_0700_under_umask_0(): void
+    {
+        $this->serve();
+        $staging = null;
+        $mode = null;
+        $logger = new class (function (string $path) use (&$mode) {
+            $mode = fileperms($path) & 0777;
+        })
+        {
+            public function __construct(private \Closure $onStaging) {}
+
+            public function info(string $message): void
+            {
+                if (preg_match('~^unpacking .* (\S*\.staging-\w+)$~', $message, $m)) {
+                    ($this->onStaging)($m[1]);
+                }
+            }
+        };
+        $before = umask(0);
+        try {
+            Whisper::create(cacheRoot: $this->cache, mirror: $this->mirror->url(), logger: $logger)->core()->install();
+        } finally {
+            umask($before);
+        }
+
+        $this->assertSame(0700, $mode);
+    }
+
+    public function test_every_failed_install_leaves_no_scratch_entries_and_the_next_install_sweeps_stale_ones(): void
+    {
+        $this->serve(faults: ['flip' => ['corrupt_byte' => 100], 'cut' => ['truncate_after' => 5000]]);
+        foreach (['flip', 'cut'] as $case) {
+            $this->category(fn() => $this->core($case)->install());
+            $this->assertSame([], $this->scratch(), $case);
+        }
+        $versionDir = dirname($this->installed());
+        $target = $this->release->target;
+        mkdir("$versionDir/.$target.staging-dead", 0700, true);
+        file_put_contents("$versionDir/.$target.staging-dead/lib", 'x');
+        file_put_contents("$versionDir/.$target.download-dead", 'x');
+        mkdir("$versionDir/.$target.old-dead");
+
+        $this->core()->install();
+
+        $this->assertSame([], $this->scratch());
+    }
+
+    public function test_status_in_a_checkout_with_no_pin_is_a_state_not_an_exception(): void
+    {
+        $this->serve();
+        putenv(\Sussurrante\Whisper\Core\Pin::ENV . '=' . sys_get_temp_dir() . '/no-such-pin-file.json');
+        // The test variable ignores a missing file, so the embedded resource (absent in a checkout) is read.
+        $present = is_file(dirname(__DIR__, 2) . '/resources/core-pin.json');
+
+        $status = $this->core()->status();
+
+        if ($present) {
+            $this->markTestSkipped('this package carries a pin file');
+        }
+        $this->assertSame(CoreState::Unpinned, $status->state);
+        $this->assertNull($status->version);
+        $this->assertSame(ErrorCategory::Internal, $status->error);
+        $this->assertStringContainsString('core-pin.json', (string) $status->message);
+        $this->assertSame(ErrorCategory::Internal, $this->category(fn() => $this->core()->install()), 'install still throws');
+        $this->assertSame(ErrorCategory::Internal, $this->category(fn() => $this->core()->libraryDirectory()), 'a load still throws');
+    }
+
+    public function test_the_verified_library_is_loaded_through_the_descriptor_that_was_hashed(): void
+    {
+        if (! is_dir('/proc/self/fd')) {
+            $this->markTestSkipped('needs /proc/self/fd');
+        }
+        $this->serve();
+        $core = $this->core();
+        $core->install();
+        $lib = $this->installed() . '/' . CoreFiles::libraryFor($this->release->target);
+        $expected = $this->release->files[CoreFiles::libraryFor($this->release->target)];
+
+        $verified = $core->verifiedLibrary();
+        // Replace the file by name after the check: a path-based load would now get this one.
+        rename($lib, "$lib.old");
+        file_put_contents($lib, 'the attacker\'s library');
+
+        $this->assertStringStartsWith('/proc/self/fd/', $verified->loadPath());
+        $this->assertSame($expected, file_get_contents($verified->loadPath()));
     }
 }

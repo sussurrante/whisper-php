@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Sussurrante\Whisper\Adapter;
 
+use Sussurrante\Whisper\Core\VerifiedLibrary;
 use Sussurrante\Whisper\ErrorCategory;
 use Sussurrante\Whisper\Exception\Failure;
 
@@ -53,20 +54,22 @@ final class FfiAdapter
 
     private function __construct(private readonly \FFI $ffi) {}
 
-    public static function open(string $directory): self
+    /**
+     * Loads the core library `Core` verified, through the descriptor it was hashed through.
+     *
+     * @internal
+     */
+    public static function open(VerifiedLibrary $library): self
     {
-        $file = rtrim($directory, '/') . '/' . self::FILE;
+        $file = $library->path;
         if (isset(self::$loaded[$file])) {
             return self::$loaded[$file];
         }
         if (! extension_loaded('ffi')) {
             throw Failure::of(ErrorCategory::AdapterUnavailable, 'the ffi adapter needs ext-ffi, which is not loaded');
         }
-        if (! is_file($file)) {
-            throw Failure::of(ErrorCategory::CoreNotInstalled, "the Native core is not installed: $file does not exist; run `vendor/bin/sussurrante-whisper install`");
-        }
         try {
-            $ffi = \FFI::cdef(self::CDEF, $file);
+            $ffi = \FFI::cdef(self::CDEF, $library->loadPath());
         } catch (\FFI\Exception $e) {
             throw Failure::of(ErrorCategory::AdapterUnavailable, "FFI could not load $file: " . $e->getMessage(), $e);
         }

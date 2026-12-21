@@ -11,14 +11,19 @@ use Sussurrante\Whisper\Exception\Failure;
  * The pin file (ADR 0006, `spec/schemas/core-pin.schema.json`): the Native core version this
  * package pins and, per target, the SHA-256 of the shared archive and of the files inside it.
  * It is a release artefact `cargo xtask release pin-file` generates and the SDK release copies to
- * `resources/core-pin.json`; it is never written by hand. `SUSSURRANTE_WHISPER_CORE_PIN` names
- * another file, for the conformance run and the tests.
+ * `resources/core-pin.json`; it is never written by hand. There is no production override: a pin
+ * that replaced this one would remove the hash defence (and supply the repository and the tag) for
+ * whoever controls the environment. Tests and the conformance driver call `useFile()` in process;
+ * a subprocess of a test may name a file through `SUSSURRANTE_WHISPER_TEST_PIN`, honoured only for
+ * an existing file under the system temp directory.
  *
  * @internal
  */
 final class Pin
 {
-    public const ENV = 'SUSSURRANTE_WHISPER_CORE_PIN';
+    public const ENV = 'SUSSURRANTE_WHISPER_TEST_PIN';
+
+    private static ?string $file = null;
 
     /** @param  array<string, PinnedTarget>  $targets */
     private function __construct(
@@ -28,11 +33,32 @@ final class Pin
         private readonly array $targets,
     ) {}
 
+    /**
+     * Tests and the conformance driver only: read this file instead of the embedded one (null:
+     * back to the embedded one).
+     *
+     * @internal
+     */
+    public static function useFile(?string $path): void
+    {
+        self::$file = $path;
+    }
+
     public static function defaultPath(): string
     {
+        if (self::$file !== null) {
+            return self::$file;
+        }
         $env = getenv(self::ENV);
+        if (is_string($env) && $env !== '') {
+            $real = realpath($env);
+            $temp = realpath(sys_get_temp_dir());
+            if ($real !== false && $temp !== false && is_file($real) && str_starts_with($real, rtrim($temp, '/') . '/')) {
+                return $real;
+            }
+        }
 
-        return is_string($env) && $env !== '' ? $env : dirname(__DIR__, 2) . '/resources/core-pin.json';
+        return dirname(__DIR__, 2) . '/resources/core-pin.json';
     }
 
     public static function load(): self

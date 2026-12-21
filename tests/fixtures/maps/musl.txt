@@ -1,0 +1,2 @@
+55d0c8a00000-55d0c8a2a000 r--p 00000000 08:02 1 /usr/local/bin/php
+7f1c2a000000-7f1c2a1c5000 r-xp 00000000 08:02 2 /lib/ld-musl-x86_64.so.1

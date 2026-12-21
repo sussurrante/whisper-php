@@ -7,8 +7,8 @@
  *
  *   php driver.php --cases <dir> --fixtures <dir> --out <file.jsonl> [--mirror <url> --cache-roots <dir>]
  *
- * Reads SUSSURRANTE_WHISPER_CORE_DIR and SUSSURRANTE_WHISPER_CORE_PIN (the run's own core and the pin
- * of its archive, which the SDK verifies like any override) and SUSSURRANTE_WHISPER_CACHE_DIR (the
+ * Reads SUSSURRANTE_WHISPER_CORE_DIR (the run's own core) and takes `--core-pin <file>`, the pin of its
+ * archive, which it hands to the SDK in process (`Pin::useFile`: the SDK has no production override) and SUSSURRANTE_WHISPER_CACHE_DIR (the
  * fixture cache of `cargo xtask core fetch`, not the SDK's cache root).
  * The driver translates a case into SDK calls, and the SDK's Transcript, result or exception back
  * into an envelope. With `--mirror` (the fake mirror's URL) and `--cache-roots` it also runs the
@@ -28,6 +28,7 @@
 declare(strict_types=1);
 
 use Sussurrante\Whisper\Audio;
+use Sussurrante\Whisper\Core\Pin;
 use Sussurrante\Whisper\Exception\WhisperException;
 use Sussurrante\Whisper\Models\ModelStatus;
 use Sussurrante\Whisper\Whisper;
@@ -57,11 +58,14 @@ function readJson(string $path): array
     return json_decode($text, true, 512, JSON_THROW_ON_ERROR);
 }
 
-$args = getopt('', ['cases:', 'fixtures:', 'out:', 'mirror:', 'cache-roots:']);
+$args = getopt('', ['cases:', 'fixtures:', 'out:', 'mirror:', 'cache-roots:', 'core-pin:']);
 foreach (['cases', 'fixtures', 'out'] as $k) {
     if (! isset($args[$k]) || ! is_string($args[$k])) {
         fail("--$k is required");
     }
+}
+if (isset($args['core-pin'])) {
+    Pin::useFile((string) $args['core-pin']);
 }
 $cache = getenv('SUSSURRANTE_WHISPER_CACHE_DIR') ?: (getenv('HOME') . '/.cache/sussurrante-whisper');
 $mirror = isset($args['mirror']) ? rtrim((string) $args['mirror'], '/') : null;

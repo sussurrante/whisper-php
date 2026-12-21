@@ -71,11 +71,12 @@ final class Target
             if ($glibcVersion !== null && version_compare($glibcVersion, self::GLIBC_FLOOR, '<')) {
                 throw Failure::of(ErrorCategory::PlatformUnsupported, "the Native core needs glibc " . self::GLIBC_FLOOR . " or newer; this host has glibc $glibcVersion");
             }
-            if (! self::hasFeatureList($arch, $cpuinfo)) {
-                throw Failure::of(ErrorCategory::CpuUnsupported, 'the CPU feature list could not be read from /proc/cpuinfo (a sandbox or open_basedir, or an unusual kernel), so the ' . $target->id . ' baseline cannot be confirmed; the Native core is not loaded');
-            }
+            // Where /proc/cpuinfo has no feature list (open_basedir, a sandbox), there is nothing to
+            // check here: the Native core checks the CPU itself, in Rust, before any ggml call, and
+            // reports `cpu_unsupported` through the load (ADR 0005). It is not guessed.
+            $readable = self::hasFeatureList($arch, $cpuinfo);
             $hidden = self::hidden($hide);
-            $missing = array_values(array_filter($target->features, fn(string $f) => in_array($f, $hidden, true) || ! self::cpuHas($arch, $cpuinfo, $f)));
+            $missing = array_values(array_filter($target->features, fn(string $f) => in_array($f, $hidden, true) || ($readable && ! self::cpuHas($arch, $cpuinfo, $f))));
             if ($missing !== []) {
                 throw Failure::of(ErrorCategory::CpuUnsupported, 'this CPU lacks ' . implode(', ', $missing) . " of the {$target->id} baseline (" . implode(', ', $target->features) . '); a virtual machine needs CPU type `host`, not a generic model');
             }
@@ -161,10 +162,20 @@ final class Target
         return true;
     }
 
+    /**
+     * `musl` when a loader or libc of musl's is mapped into this process (`ld-musl-<arch>.so.1` or
+     * `libc.musl-<arch>.so.1`), else `glibc`. Only those file names count: a path such as
+     * `/opt/musl-php/bin/php` says nothing about the C library.
+     */
+    public static function libcFromMaps(string $maps): string
+    {
+        return preg_match('~/(?:ld-musl-|libc\.musl-)[^/\s]*\.so~', $maps) === 1 ? 'musl' : 'glibc';
+    }
+
     private static function detectLibc(): ?string
     {
         $maps = @file_get_contents('/proc/self/maps');
-        if (is_string($maps) && str_contains($maps, 'musl')) {
+        if (is_string($maps) && self::libcFromMaps($maps) === 'musl') {
             return 'musl';
         }
         if (glob('/lib/ld-musl-*') !== [] && glob('/lib*/libc.so.6') === []) {

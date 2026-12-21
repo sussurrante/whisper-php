@@ -146,14 +146,49 @@ final class PinTest extends TestCase
         }
     }
 
-    public function test_the_package_default_is_the_embedded_resource_and_the_environment_overrides_it(): void
+    public function test_the_package_default_is_the_embedded_resource(): void
     {
         $this->assertStringEndsWith('/resources/core-pin.json', Pin::defaultPath());
-        putenv('SUSSURRANTE_WHISPER_CORE_PIN=/somewhere/else.json');
+    }
+
+    public function test_the_production_environment_variable_is_not_a_pin_override(): void
+    {
+        // A pin that replaces the pinned hashes (and the repository and tag) must not be reachable
+        // from the environment of a production process.
+        putenv('SUSSURRANTE_WHISPER_CORE_PIN=/tmp/evil.json');
         try {
-            $this->assertSame('/somewhere/else.json', Pin::defaultPath());
+            $this->assertStringEndsWith('/resources/core-pin.json', Pin::defaultPath());
         } finally {
             putenv('SUSSURRANTE_WHISPER_CORE_PIN');
         }
+    }
+
+    public function test_the_test_variable_is_honoured_only_for_a_file_under_the_temp_directory(): void
+    {
+        $inTemp = $this->write(self::valid());
+        putenv(Pin::ENV . "=$inTemp");
+        try {
+            $this->assertSame($inTemp, Pin::defaultPath());
+            putenv(Pin::ENV . '=' . dirname(__DIR__, 2) . '/composer.json');
+            $this->assertStringEndsWith('/resources/core-pin.json', Pin::defaultPath(), 'a file outside the temp directory is ignored');
+            putenv(Pin::ENV . "=" . sys_get_temp_dir() . '/../etc/passwd');
+            $this->assertStringEndsWith('/resources/core-pin.json', Pin::defaultPath(), 'a path that climbs out of it is ignored');
+            putenv(Pin::ENV . '=' . sys_get_temp_dir() . '/no-such-pin-file.json');
+            $this->assertStringEndsWith('/resources/core-pin.json', Pin::defaultPath(), 'a file that does not exist is ignored');
+        } finally {
+            putenv(Pin::ENV);
+        }
+    }
+
+    public function test_the_in_process_hook_replaces_the_pin_until_cleared(): void
+    {
+        $path = $this->write(self::valid());
+        Pin::useFile($path);
+        try {
+            $this->assertSame('1.2.3', Pin::load()->coreVersion);
+        } finally {
+            Pin::useFile(null);
+        }
+        $this->assertStringEndsWith('/resources/core-pin.json', Pin::defaultPath());
     }
 }
