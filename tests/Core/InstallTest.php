@@ -101,6 +101,9 @@ final class InstallTest extends TestCase
 
     public function test_status_of_a_pin_that_lacks_the_hosts_target_describes_it_instead_of_throwing(): void
     {
+        if (PHP_OS_FAMILY !== 'Linux') {
+            $this->markTestSkipped('needs a second target with the same library name; macOS has one target');
+        }
         $this->serve();
         $pin = json_decode((string) file_get_contents($this->release->pin), true);
         // The same entry under another Linux target's id (its library name is the same .so).

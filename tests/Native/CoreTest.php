@@ -72,6 +72,10 @@ final class CoreTest extends TestCase
 
     public function test_a_cpu_below_the_baseline_is_cpu_unsupported_before_any_load_and_never_falls_back(): void
     {
+        if (PHP_OS_FAMILY !== 'Linux') {
+            // The PHP pre-check reads /proc/cpuinfo; every Apple Silicon Mac meets the baseline (ADR 0005), so macOS has none.
+            $this->markTestSkipped('the CPU pre-check is Linux-only');
+        }
         $hide = Target::host()->features[0];
         putenv("SUSSURRANTE_WHISPER_HIDE_CPU_FEATURES=$hide");
 
@@ -87,11 +91,12 @@ final class CoreTest extends TestCase
     public function test_the_real_core_installed_from_the_mirror_transcribes(): void
     {
         // CI points the whole suite at a core directory; this test is about the cache install.
+        $coreDir = self::coreDir();
         putenv('SUSSURRANTE_WHISPER_CORE_DIR');
         $lib = CoreFiles::libraryFor(Target::host()->id);
-        $cli = self::coreDir() . '/' . CoreFiles::CLI;
+        $cli = "$coreDir/" . CoreFiles::CLI;
         $release = new CoreRelease([
-            $lib => (string) file_get_contents(self::coreDir() . "/$lib"),
+            $lib => (string) file_get_contents("$coreDir/$lib"),
             CoreFiles::CLI => is_file($cli) ? (string) file_get_contents($cli) : 'cli stand-in',
             'LICENSE' => 'licence',
         ], version: DevPin::workspaceVersion());

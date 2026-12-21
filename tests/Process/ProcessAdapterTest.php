@@ -136,6 +136,21 @@ final class ProcessAdapterTest extends TestCase
         $this->assertSame(ErrorCategory::CoreCrashed, $this->category(fn() => $this->whisper()->transcribe('/audio/a.wav')));
     }
 
+    public function test_an_engine_failure_envelope_is_inference_failed_a_run_outcome(): void
+    {
+        // The engine's own failure cannot be provoked through the public API (every option is validated before it runs),
+        // so the CLI answers what the core answers when whisper_full fails: the wire envelope and exit status 1.
+        $this->fake('echo \'{"ok":false,"error":{"code":"inference_failed","message":"whisper_full returned -6"}}\'; exit 1');
+
+        try {
+            $this->whisper()->transcribe('/audio/a.wav');
+            $this->fail('expected TranscriptionFailed');
+        } catch (\Sussurrante\Whisper\Exception\TranscriptionFailed $e) {
+            $this->assertSame(ErrorCategory::InferenceFailed, $e->category());
+            $this->assertStringContainsString('whisper_full', $e->getMessage());
+        }
+    }
+
     public function test_a_usage_error_exit_64_is_internal_because_our_arguments_were_wrong(): void
     {
         $this->fake('echo usage >&2; exit 64');
@@ -192,7 +207,7 @@ final class ProcessAdapterTest extends TestCase
 
     public function test_a_buffer_is_spooled_to_a_private_file_that_is_always_removed(): void
     {
-        $this->fake('for f; do :; done; cp "$f" "$FAKE_RECORD/content"; echo "$f" > "$FAKE_RECORD/path"; stat -c "%a" "$f" "$(dirname "$f")" > "$FAKE_RECORD/modes"; ' . $this->echoOk());
+        $this->fake('for f; do :; done; cp "$f" "$FAKE_RECORD/content"; echo "$f" > "$FAKE_RECORD/path"; for p in "$f" "$(dirname "$f")"; do stat -c "%a" "$p" 2>/dev/null || stat -f "%Lp" "$p"; done > "$FAKE_RECORD/modes"; ' . $this->echoOk());
 
         $this->whisper()->transcribe(Audio::bytes("RIFF\0\0binary\xff"));
 

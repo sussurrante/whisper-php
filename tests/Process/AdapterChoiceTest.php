@@ -111,6 +111,10 @@ final class AdapterChoiceTest extends TestCase
         [$code, $out] = $this->php([], $this->create('auto') . 'var_dump(extension_loaded("ffi")); echo $w->adapter(), "|", $w->transcribe("/a.wav")->text;', bare: true);
 
         $this->assertSame(0, $code, $out);
+        if (str_contains($out, 'bool(true)')) {
+            // setup-php's macOS builds compile ext-ffi into the binary: `-n` cannot unload it.
+            $this->markTestSkipped('ext-ffi is built into this PHP; the `ffi.enable=0` test covers the same choice');
+        }
         $this->assertStringContainsString('bool(false)', $out, 'ext-ffi is not loaded');
         $this->assertStringEndsWith('process|hello', $out);
     }

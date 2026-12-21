@@ -105,6 +105,25 @@ final class Whisper implements Transcriber
         return new self($adapter, $model, $threads, $timeout, $ffmpeg, new Models($cacheRoot, $hfEndpoint, $hfToken, $offline, $logger), new Core($cacheRoot, $mirror, $coreDir, $logger), $logger);
     }
 
+    /** The same as `create()`, from a `Config`. */
+    public static function fromConfig(Config $config): self
+    {
+        return self::create(
+            $config->adapter,
+            $config->model,
+            $config->threads,
+            $config->timeout,
+            $config->cacheRoot,
+            $config->coreDir,
+            $config->ffmpeg,
+            $config->logger,
+            $config->hfEndpoint,
+            $config->hfToken,
+            $config->offline,
+            $config->mirror,
+        );
+    }
+
     /** The Native core install: `install(?onProgress)` and `status()` (#19 Q13, ADR 0006). */
     public function core(): Core
     {
