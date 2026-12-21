@@ -197,7 +197,7 @@ final class ProcessAdapterTest extends TestCase
         foreach (['pid', 'child', 'session'] as $name) {
             $pid = (int) trim((string) $this->core->recorded($name));
             $this->assertGreaterThan(1, $pid, "the fake recorded $name");
-            $this->assertFalse(self::alive($pid), "$name ($pid) is dead after the timeout: " . @file_get_contents("/proc/$pid/stat") . @file_get_contents("/proc/$pid/cmdline"));
+            $this->assertFalse(self::alive($pid), "$name ($pid) is dead after the timeout: " . (is_dir('/proc/self') ? @file_get_contents("/proc/$pid/stat") . @file_get_contents("/proc/$pid/cmdline") : trim((string) shell_exec('ps -o pid=,stat=,command= -p ' . $pid . ' 2>/dev/null'))));
         }
     }
 
