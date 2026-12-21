@@ -184,13 +184,16 @@ final class ProcessAdapterTest extends TestCase
 
     public function test_the_hard_timeout_kills_a_hung_cli_and_everything_it_started(): void
     {
-        $this->fake('echo $$ > "$FAKE_RECORD/pid"; sleep 300 & echo $! > "$FAKE_RECORD/child"; setsid sleep 301 & echo $! > "$FAKE_RECORD/session"; wait');
+        $this->fake('echo $$ > "$FAKE_RECORD/pid"; sleep 300 & echo $! > "$FAKE_RECORD/child"; perl -MPOSIX -e \'POSIX::setsid() > 0 or die; exec "sleep", "301"\' & echo $! > "$FAKE_RECORD/session"; sleep 0.1; for n in child session; do kill -0 "$(cat "$FAKE_RECORD/$n")" && touch "$FAKE_RECORD/$n-ran"; done; wait');
         $started = microtime(true);
 
         $category = $this->category(fn() => $this->whisper()->transcribe('/audio/a.wav', timeout: 0.5));
 
         $this->assertSame(ErrorCategory::Timeout, $category);
         $this->assertLessThan(5.0, microtime(true) - $started);
+        // A process that never started would be "dead" too: the fake saw both of its children running.
+        $this->assertNotNull($this->core->recorded('child-ran'));
+        $this->assertNotNull($this->core->recorded('session-ran'));
         foreach (['pid', 'child', 'session'] as $name) {
             $pid = (int) trim((string) $this->core->recorded($name));
             $this->assertGreaterThan(1, $pid, "the fake recorded $name");

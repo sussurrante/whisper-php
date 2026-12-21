@@ -129,7 +129,15 @@ final class AdapterChoiceTest extends TestCase
         $this->assertSame('timeout', $out, "exit $code");
         $child = (int) trim((string) $this->core->recorded('child'));
         $this->assertGreaterThan(1, $child);
-        $this->assertFileDoesNotExist("/proc/$child/exe", 'the child is gone');
+        if (is_dir('/proc/self')) {
+            $this->assertFileDoesNotExist("/proc/$child/exe", 'the child is gone');
+        } else {
+            // macOS has no /proc: signal 0 asks whether the pid exists (launchd reaps the orphan a moment later).
+            for ($try = 0; $try < 100 && posix_kill($child, 0); $try++) {
+                usleep(20000);
+            }
+            $this->assertFalse(posix_kill($child, 0), 'the child is gone');
+        }
     }
 
     public function test_an_explicit_ffi_with_ffi_disabled_says_which_setting_is_off(): void

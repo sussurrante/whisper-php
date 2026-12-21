@@ -281,6 +281,25 @@ final class DownloadTest extends TestCase
         $this->assertSame(FakeMirror::SHA256, hash_file('sha256', "{$this->cache}/{$this->final()}"));
     }
 
+    /** A real full filesystem, not the seam: CI mounts a tmpfs smaller than the model and names it. */
+    public function test_a_filesystem_too_small_for_the_model_is_insufficient_disk_space(): void
+    {
+        $small = getenv('SUSSURRANTE_WHISPER_TEST_SMALL_FS');
+        if ($small === false || $small === '') {
+            $this->markTestSkipped('set SUSSURRANTE_WHISPER_TEST_SMALL_FS to a mount smaller than the model (CI mounts a tmpfs)');
+        }
+        $this->assertLessThan(FakeMirror::SIZE, disk_free_space($small), 'the mount is smaller than the model');
+        $mirror = FakeMirror::start();
+
+        try {
+            Whisper::create(cacheRoot: "$small/cache-" . bin2hex(random_bytes(4)), hfEndpoint: $mirror->url())->models()->download(self::ID);
+            $this->fail('expected insufficient_disk_space');
+        } catch (ModelManagementException $e) {
+            $this->assertSame(ErrorCategory::InsufficientDiskSpace, $e->category());
+        }
+        $this->assertSame([], $mirror->log(), 'refused before any request');
+    }
+
     public function test_too_little_free_space_for_the_remaining_bytes_is_insufficient_disk_space_before_any_request(): void
     {
         $mirror = FakeMirror::start();
