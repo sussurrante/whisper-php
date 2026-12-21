@@ -71,6 +71,9 @@ final class Target
             if ($glibcVersion !== null && version_compare($glibcVersion, self::GLIBC_FLOOR, '<')) {
                 throw Failure::of(ErrorCategory::PlatformUnsupported, "the Native core needs glibc " . self::GLIBC_FLOOR . " or newer; this host has glibc $glibcVersion");
             }
+            if (! self::hasFeatureList($arch, $cpuinfo)) {
+                throw Failure::of(ErrorCategory::CpuUnsupported, 'the CPU feature list could not be read from /proc/cpuinfo (a sandbox or open_basedir, or an unusual kernel), so the ' . $target->id . ' baseline cannot be confirmed; the Native core is not loaded');
+            }
             $hidden = self::hidden($hide);
             $missing = array_values(array_filter($target->features, fn(string $f) => in_array($f, $hidden, true) || ! self::cpuHas($arch, $cpuinfo, $f)));
             if ($missing !== []) {
@@ -125,6 +128,11 @@ final class Target
      * A feature is present only if every processor lists it (a big.LITTLE or hybrid CPU runs the
      * code on any core). No processor lines at all means the feature list could not be read.
      */
+    private static function hasFeatureList(string $arch, string $cpuinfo): bool
+    {
+        return preg_match('~^' . ($arch === 'x86_64' ? 'flags' : 'Features') . '\s*:~m', $cpuinfo) === 1;
+    }
+
     private static function cpuHas(string $arch, string $cpuinfo, string $feature): bool
     {
         $key = $arch === 'x86_64' ? 'flags' : 'Features';

@@ -51,14 +51,18 @@ final class Core
         } catch (WhisperException $e) {
             return new CoreStatus(CoreState::Unsupported, $pin->coreVersion, null, null, $e->category(), $e->getMessage());
         }
-        $pinned = $pin->forTarget($target->id);
         $dir = $this->directory($pin, $target);
         try {
+            $pinned = $pin->forTarget($target->id);
             foreach (array_keys($pinned->files) as $name) {
                 $this->verifyFile($dir, $name, $pinned);
             }
         } catch (WhisperException $e) {
-            $state = $e->category() === ErrorCategory::CoreNotInstalled ? CoreState::NotInstalled : CoreState::Corrupt;
+            $state = match ($e->category()) {
+                ErrorCategory::CoreNotInstalled => CoreState::NotInstalled,
+                ErrorCategory::PlatformUnsupported => CoreState::Unsupported,
+                default => CoreState::Corrupt,
+            };
 
             return new CoreStatus($state, $pin->coreVersion, $target->id, $dir, $e->category(), $e->getMessage());
         }

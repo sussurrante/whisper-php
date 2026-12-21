@@ -99,6 +99,20 @@ final class InstallTest extends TestCase
         $this->assertStringContainsString('sussurrante-whisper install', (string) $status->message);
     }
 
+    public function test_status_of_a_pin_that_lacks_the_hosts_target_describes_it_instead_of_throwing(): void
+    {
+        $this->serve();
+        $pin = json_decode((string) file_get_contents($this->release->pin), true);
+        // The same entry under another Linux target's id (its library name is the same .so).
+        $pin['targets'] = ['linux-x86_64-v3' === $this->release->target ? 'linux-arm64-v8.2' : 'linux-x86_64-v3' => reset($pin['targets'])];
+        file_put_contents($this->release->pin, json_encode($pin));
+
+        $status = $this->core()->status();
+
+        $this->assertSame(CoreState::Unsupported, $status->state);
+        $this->assertSame(ErrorCategory::PlatformUnsupported, $status->error);
+    }
+
     public function test_install_downloads_verifies_and_unpacks_into_the_versioned_target_directory(): void
     {
         $this->serve();

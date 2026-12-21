@@ -125,7 +125,14 @@ final class TargetTest extends TestCase
 
     public function test_an_unreadable_cpuinfo_on_linux_is_cpu_unsupported_not_a_silent_pass(): void
     {
-        $this->assertSame(ErrorCategory::CpuUnsupported, self::category(fn() => Target::resolve('Linux', 'x86_64', 'glibc', '2.39', self::cpuinfo('empty'))));
+        try {
+            Target::resolve('Linux', 'x86_64', 'glibc', '2.39', self::cpuinfo('empty'));
+            $this->fail('expected cpu_unsupported');
+        } catch (WhisperException $e) {
+            $this->assertSame(ErrorCategory::CpuUnsupported, $e->category());
+            $this->assertStringContainsString('could not be read', $e->getMessage());
+            $this->assertStringNotContainsString('lacks', $e->getMessage(), 'it must not claim the CPU lacks features it never saw');
+        }
     }
 
     public function test_the_hide_variable_the_core_honours_removes_features_from_a_cpu_that_has_them(): void

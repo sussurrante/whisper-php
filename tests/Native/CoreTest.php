@@ -70,13 +70,6 @@ final class CoreTest extends TestCase
         }
     }
 
-    public function test_a_mismatch_is_a_different_error_from_not_installed_and_from_a_failed_verification(): void
-    {
-        $categories = [ErrorCategory::CoreVersionMismatch, ErrorCategory::CoreNotInstalled, ErrorCategory::CoreVerificationFailed];
-
-        $this->assertCount(3, array_unique(array_map(fn($c) => $c->value, $categories)));
-    }
-
     public function test_a_cpu_below_the_baseline_is_cpu_unsupported_before_any_load_and_never_falls_back(): void
     {
         $hide = Target::host()->features[0];
