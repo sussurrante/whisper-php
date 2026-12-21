@@ -63,7 +63,7 @@ final class FfiAdapter
             throw Failure::of(ErrorCategory::AdapterUnavailable, 'the ffi adapter needs ext-ffi, which is not loaded');
         }
         if (! is_file($file)) {
-            throw Failure::of(ErrorCategory::CoreNotInstalled, "the Native core is not installed: $file does not exist (the install step arrives with #42; for now build it with `cargo build -p sussurrante-whisper-cdylib` and pass its directory as coreDir or SUSSURRANTE_WHISPER_CORE_DIR)");
+            throw Failure::of(ErrorCategory::CoreNotInstalled, "the Native core is not installed: $file does not exist; run `vendor/bin/sussurrante-whisper install`");
         }
         try {
             $ffi = \FFI::cdef(self::CDEF, $file);
@@ -72,6 +72,16 @@ final class FfiAdapter
         }
 
         return self::$loaded[$file] = new self($ffi);
+    }
+
+    /** The version the loaded Native core reports (`wsp_info`), null when it says none. */
+    public function coreVersion(): ?string
+    {
+        // wire-format.md: `info` is a bare object, not an envelope.
+        $info = $this->decode($this->take($this->ffi->wsp_info()));
+        $version = $info['core_version'] ?? null;
+
+        return is_string($version) ? $version : null;
     }
 
     /** Loads a model; the handle must reach `freeModel()`. */

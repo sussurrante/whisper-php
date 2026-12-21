@@ -7,7 +7,8 @@
  *
  *   php driver.php --cases <dir> --fixtures <dir> --out <file.jsonl> [--mirror <url> --cache-roots <dir>]
  *
- * Reads SUSSURRANTE_WHISPER_CORE_DIR (TEMPORARY until #42) and SUSSURRANTE_WHISPER_CACHE_DIR (the
+ * Reads SUSSURRANTE_WHISPER_CORE_DIR and SUSSURRANTE_WHISPER_CORE_PIN (the run's own core and the pin
+ * of its archive, which the SDK verifies like any override) and SUSSURRANTE_WHISPER_CACHE_DIR (the
  * fixture cache of `cargo xtask core fetch`, not the SDK's cache root).
  * The driver translates a case into SDK calls, and the SDK's Transcript, result or exception back
  * into an envelope. With `--mirror` (the fake mirror's URL) and `--cache-roots` it also runs the
@@ -17,6 +18,11 @@
  * model cache `<cache-roots>/_shared`, filled through the SDK's own `models()->download()` from the
  * same mirror: a registry ID goes through the SDK's resolution, never a path the driver builds.
  * A case it cannot run is a hard failure, never a silent skip.
+ *
+ * A core-install case (it requires `surface:core_install`, which the manifest declares) runs in its
+ * own cache root with SUSSURRANTE_WHISPER_MIRROR at `<mirror>/case/<case id>` and no core directory
+ * override: `core_install` calls `$whisper->core()->install()`, and a transcribe case there loads the
+ * core from that cache root (the tooling put the model and the core there from `cache_before`).
  */
 
 declare(strict_types=1);
@@ -63,6 +69,8 @@ $cacheRoots = isset($args['cache-roots']) ? rtrim((string) $args['cache-roots'],
 if (($mirror === null) !== ($cacheRoots === null)) {
     fail('--mirror and --cache-roots go together');
 }
+
+$declared = readJson(__DIR__ . '/manifest.json')['surfaces'] ?? [];
 
 $files = [];
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($args['cases'], FilesystemIterator::SKIP_DOTS)) as $f) {
@@ -132,6 +140,42 @@ $runOperation = function (array $case) use ($mirror, $cacheRoots): array {
     }
 };
 
+/**
+ * Runs a core-install case's op in the case's own cache root, against the mirror's per-case URL,
+ * with no core directory override: the SDK finds the core only where an install puts it.
+ *
+ * @return array<string, mixed> the envelope
+ */
+$runCore = function (array $case, ?string $audio) use ($mirror, $cacheRoots): array {
+    $id = $case['id'];
+    $env = ['SUSSURRANTE_WHISPER_MIRROR' => "$mirror/case/$id", 'SUSSURRANTE_WHISPER_CORE_DIR' => false];
+    $previous = [];
+    foreach ($env as $name => $value) {
+        $previous[$name] = getenv($name);
+        putenv($value === false ? $name : "$name=$value");
+    }
+    try {
+        $whisper = Whisper::create(adapter: 'ffi', cacheRoot: "$cacheRoots/$id");
+        if ($case['op'] === 'core_install') {
+            $whisper->core()->install();
+
+            return ['ok' => true, 'result' => null, 'diag' => null];
+        }
+        $options = $case['options'];
+        $model = $options['model'];
+        unset($options['model']);
+        $transcript = $whisper->transcribe($audio, ...($options + ['model' => $model]));
+
+        return ['ok' => true, 'result' => $transcript->toArray(), 'diag' => $transcript->diagnostics];
+    } catch (WhisperException $e) {
+        return ['ok' => false, 'error' => ['code' => $e->category()->value, 'message' => $e->getMessage()]];
+    } finally {
+        foreach ($previous as $name => $value) {
+            putenv($value === false ? $name : "$name=$value");
+        }
+    }
+};
+
 /** Whether an external decoder can run: the case's own location, or `ffmpeg` on PATH. */
 $decoderAvailable = function (string|false|null $location): bool {
     if (is_string($location)) {
@@ -182,8 +226,10 @@ foreach ($files as $file) {
             $skip = ['skipped' => 'environment', 'reason' => "$tag is unmet in the PHP SDK's ffi adapter run"];
             break;
         } elseif (str_starts_with($tag, 'surface:')) {
-            $skip = ['skipped' => 'not_applicable', 'reason' => "the PHP SDK does not declare $tag"];
-            break;
+            if (! in_array(substr($tag, strlen('surface:')), $declared, true)) {
+                $skip = ['skipped' => 'not_applicable', 'reason' => "the PHP SDK does not declare $tag"];
+                break;
+            }
         } elseif ($tag !== 'adapter:ffi') {
             fail("case '$id': unknown requirement '$tag'");
         }
@@ -195,6 +241,12 @@ foreach ($files as $file) {
     }
     if (! array_key_exists('op', $case)) {
         $case['op'] = 'transcribe';
+    }
+    $isCoreCase = in_array('surface:core_install', $case['requires'] ?? [], true);
+    if ($case['op'] === 'core_install') {
+        $emit($line($id, ['envelope' => $runCore($case, null)]));
+
+        continue;
     }
     if ($case['op'] !== 'transcribe') {
         $emit($line($id, ['envelope' => $runOperation($case)]));
@@ -225,6 +277,11 @@ foreach ($files as $file) {
     if (isset($run['timeout_ms'])) {
         // The SDK's timeout is in seconds (#19 Q8); the wire's is milliseconds.
         $options['timeout'] = $run['timeout_ms'] / 1000;
+    }
+    if ($isCoreCase) {
+        $emit($line($id, ['envelope' => $runCore($case, $audio)]));
+
+        continue;
     }
     $ensureModel($modelId);
 

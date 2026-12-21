@@ -31,7 +31,7 @@ final class FakeMirror
     public string $endpoint = '';
 
     /** @param  array<string, array<string, mixed>>  $faults  case id => `mirror` block */
-    public static function start(array $faults = [], int $slowChunk = 65536, int $slowDelayMs = 100): self
+    public static function start(array $faults = [], int $slowChunk = 65536, int $slowDelayMs = 100, ?string $coreDir = null): self
     {
         $root = dirname(__DIR__, 3);
         $bin = getenv('SUSSURRANTE_WHISPER_MIRROR_BIN') ?: $root . '/target/debug/mirror';
@@ -54,7 +54,8 @@ final class FakeMirror
         }
         $m->process = proc_open(
             [$bin, '--port', '0', '--registry', $root . '/spec/registry.json', '--models', $flat, '--cases', $m->casesDir,
-                '--slow-chunk', (string) $slowChunk, '--slow-delay-ms', (string) $slowDelayMs],
+                '--slow-chunk', (string) $slowChunk, '--slow-delay-ms', (string) $slowDelayMs,
+                ...($coreDir === null ? [] : ['--core-dir', $coreDir])],
             [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
         );

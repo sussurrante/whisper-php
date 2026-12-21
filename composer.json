@@ -35,5 +35,8 @@
     "suggest": {
         "ext-ffi": "Required by the FFI adapter",
         "psr/log": "PSR-3 logging of Diagnostics warnings"
-    }
+    },
+    "bin": [
+        "bin/sussurrante-whisper"
+    ]
 }

@@ -13,6 +13,9 @@
         <testsuite name="models">
             <directory>tests/Models</directory>
         </testsuite>
+        <testsuite name="core">
+            <directory>tests/Core</directory>
+        </testsuite>
         <testsuite name="native">
             <directory>tests/Native</directory>
         </testsuite>

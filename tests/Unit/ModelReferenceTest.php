@@ -15,7 +15,7 @@ use Sussurrante\Whisper\Whisper;
 /**
  * A model reference containing '/' is a custom model path; anything else must be a Model ID
  * (#14). Loading checks existence and size only and never downloads. These all fail before the
- * Native core is touched, so no core is needed.
+ * Native core is touched, so no core is needed (the last one reaches the core's own check, which needs only a pin).
  */
 final class ModelReferenceTest extends TestCase
 {
@@ -100,7 +100,14 @@ final class ModelReferenceTest extends TestCase
     public function test_a_reference_with_a_slash_is_a_custom_model_path_even_when_it_looks_like_an_id(): void
     {
         // './base' reaches the Native core as a path (which fails there, not as unknown_model).
-        $category = $this->category(fn() => Whisper::create(model: './base', coreDir: '/nonexistent/core')->preload());
+        $release = new \Sussurrante\Whisper\Tests\Support\CoreRelease();
+        putenv(\Sussurrante\Whisper\Core\Pin::ENV . '=' . $release->pin);
+        try {
+            $category = $this->category(fn() => Whisper::create(model: './base', coreDir: '/nonexistent/core')->preload());
+        } finally {
+            putenv(\Sussurrante\Whisper\Core\Pin::ENV);
+            $release->remove();
+        }
         $this->assertSame(ErrorCategory::CoreNotInstalled, $category);
     }
 }

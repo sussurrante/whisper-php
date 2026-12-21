@@ -4,5 +4,7 @@
   "adapters": [
     "ffi"
   ],
-  "surfaces": []
+  "surfaces": [
+    "core_install"
+  ]
 }

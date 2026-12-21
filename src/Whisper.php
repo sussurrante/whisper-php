@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Sussurrante\Whisper;
 
 use Sussurrante\Whisper\Adapter\FfiAdapter;
+use Sussurrante\Whisper\Core\Core;
 use Sussurrante\Whisper\Exception\Failure;
 use Sussurrante\Whisper\Models\CacheRoot;
 use Sussurrante\Whisper\Models\Models;
@@ -12,9 +13,9 @@ use Sussurrante\Whisper\Models\Registry;
 
 /**
  * Local speech-to-text over the Native core. Thin slice (#34): the FFI adapter only, file
- * input only, `model` is a path to a model file (registry IDs arrive with model management,
- * #43), and the Native core is found through `coreDir` or SUSSURRANTE_WHISPER_CORE_DIR
- * (TEMPORARY until core install and target resolution, #42).
+ * input only. The Native core is resolved, verified against the pin and version-checked by
+ * `Core` (#42) before the first load; `coreDir` or SUSSURRANTE_WHISPER_CORE_DIR name a pre-built
+ * directory, which is verified too.
  *
  * One loaded model per instance, loaded lazily, swapped when the model changes, freed by
  * `release()` and the destructor.
@@ -35,9 +36,9 @@ final class Whisper implements Transcriber
         private readonly ?string $model,
         private readonly ?int $threads,
         private readonly ?float $timeout,
-        private readonly ?string $coreDir,
         private readonly string|false|null $ffmpeg,
         private readonly Models $models,
+        private readonly Core $core,
     ) {}
 
     /** A clone would share the model handle, and both objects would free it. */
@@ -49,7 +50,8 @@ final class Whisper implements Transcriber
      * is accepted and fails with `adapter_unavailable` when first used (#44).
      *
      * @param  'auto'|'ffi'|'process'  $adapter
-     * @param  ?string  $coreDir  TEMPORARY: the directory holding the built Native core library
+     * @param  ?string  $coreDir  a pre-built Native core directory (also SUSSURRANTE_WHISPER_CORE_DIR): checked against the pin like an install
+     * @param  ?string  $mirror  the base URL core archives come from (also SUSSURRANTE_WHISPER_MIRROR; default https://github.com)
      * @param  string|false|null  $ffmpeg
      */
     public static function create(
@@ -64,6 +66,7 @@ final class Whisper implements Transcriber
         ?string $hfEndpoint = null,
         ?string $hfToken = null,
         ?bool $offline = null,
+        ?string $mirror = null,
     ): self {
         if (! in_array($adapter, ['auto', 'ffi', 'process'], true)) {
             throw Failure::of(ErrorCategory::InvalidOptions, "unknown adapter '$adapter': expected auto, ffi or process");
@@ -78,7 +81,13 @@ final class Whisper implements Transcriber
             throw Failure::of(ErrorCategory::InvalidOptions, 'hfToken holds whitespace or a control character');
         }
 
-        return new self($adapter, $model, $threads, $timeout, $coreDir, $ffmpeg, new Models($cacheRoot, $hfEndpoint, $hfToken, $offline, $logger));
+        return new self($adapter, $model, $threads, $timeout, $ffmpeg, new Models($cacheRoot, $hfEndpoint, $hfToken, $offline, $logger), new Core($cacheRoot, $mirror, $coreDir, $logger));
+    }
+
+    /** The Native core install: `install(?onProgress)` and `status()` (#19 Q13, ADR 0006). */
+    public function core(): Core
+    {
+        return $this->core;
     }
 
     /** Model management: download, list, verify, prune (#19 Q13). */
@@ -188,11 +197,15 @@ final class Whisper implements Transcriber
             if ($this->adapter === 'process') {
                 throw Failure::of(ErrorCategory::AdapterUnavailable, 'the process adapter is not implemented yet (#44)');
             }
-            $dir = $this->coreDir ?? (getenv('SUSSURRANTE_WHISPER_CORE_DIR') ?: null);
-            if ($dir === null) {
-                throw Failure::of(ErrorCategory::CoreNotInstalled, 'the Native core is not installed (set coreDir or SUSSURRANTE_WHISPER_CORE_DIR; the install step arrives with #42)');
+            // Target resolution, the install and the pinned hash come before any dlopen; nothing
+            // here ever falls back to another adapter (platform_unsupported, cpu_unsupported).
+            $ffi = FfiAdapter::open($this->core->libraryDirectory());
+            $pinned = $this->core->pinnedVersion();
+            $reported = $ffi->coreVersion();
+            if ($reported !== $pinned) {
+                throw Failure::of(ErrorCategory::CoreVersionMismatch, "the Native core reports version " . ($reported ?? 'none') . " but this package pins $pinned: run `vendor/bin/sussurrante-whisper install` to install the pinned core");
             }
-            $this->ffi = FfiAdapter::open($dir);
+            $this->ffi = $ffi;
         }
         if ($this->handle !== null && $this->loadedModel !== $model) {
             $this->release();

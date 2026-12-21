@@ -9,12 +9,15 @@ use Sussurrante\Whisper\Audio;
 use Sussurrante\Whisper\ErrorCategory;
 use Sussurrante\Whisper\Exception\InvalidUsage;
 use Sussurrante\Whisper\Exception\NativeCoreException;
+use Sussurrante\Whisper\Tests\Support\CoreRelease;
 use Sussurrante\Whisper\Whisper;
 
 final class CreationTest extends TestCase
 {
     public function test_a_missing_native_core_is_core_not_installed_and_names_the_directory(): void
     {
+        $release = new CoreRelease();
+        putenv(\Sussurrante\Whisper\Core\Pin::ENV . '=' . $release->pin);
         $whisper = Whisper::create(adapter: 'ffi', model: '/m.bin', coreDir: '/nonexistent/core');
 
         try {
@@ -23,6 +26,9 @@ final class CreationTest extends TestCase
         } catch (NativeCoreException $e) {
             $this->assertSame(ErrorCategory::CoreNotInstalled, $e->category());
             $this->assertStringContainsString('/nonexistent/core', $e->getMessage());
+        } finally {
+            putenv(\Sussurrante\Whisper\Core\Pin::ENV);
+            $release->remove();
         }
     }
 
@@ -48,8 +54,8 @@ final class CreationTest extends TestCase
     public function test_create_follows_the_specs_argument_order_then_the_connection_settings(): void
     {
         $names = array_map(fn(\ReflectionParameter $p) => $p->getName(), (new \ReflectionMethod(Whisper::class, 'create'))->getParameters());
-        // #19 Q8's order, then #19 Q25's explicit overrides of HF_ENDPOINT, HF_TOKEN and HF_HUB_OFFLINE.
-        $this->assertSame(['adapter', 'model', 'threads', 'timeout', 'cacheRoot', 'coreDir', 'ffmpeg', 'logger', 'hfEndpoint', 'hfToken', 'offline'], $names);
+        // #19 Q8's order, then #19 Q25's explicit overrides of HF_ENDPOINT, HF_TOKEN, HF_HUB_OFFLINE and SUSSURRANTE_WHISPER_MIRROR.
+        $this->assertSame(['adapter', 'model', 'threads', 'timeout', 'cacheRoot', 'coreDir', 'ffmpeg', 'logger', 'hfEndpoint', 'hfToken', 'offline', 'mirror'], $names);
     }
 
     public function test_transcribe_has_the_specs_signature(): void

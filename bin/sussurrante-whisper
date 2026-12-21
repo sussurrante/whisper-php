@@ -1,0 +1,19 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Sussurrante\Whisper\Console\Cli;
+
+foreach ([__DIR__ . '/../vendor/autoload.php', __DIR__ . '/../../../autoload.php'] as $autoload) {
+    if (is_file($autoload)) {
+        require $autoload;
+        break;
+    }
+}
+if (! class_exists(Cli::class)) {
+    fwrite(STDERR, "sussurrante-whisper: cannot find the Composer autoloader\n");
+    exit(2);
+}
+
+exit((new Cli())->run($_SERVER['argv'], STDOUT, STDERR));

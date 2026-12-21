@@ -23,7 +23,7 @@ trait NativeCore
         return getenv('SUSSURRANTE_WHISPER_CACHE_DIR') ?: (getenv('HOME') . '/.cache/sussurrante-whisper');
     }
 
-    /** TEMPORARY (until #42): the directory holding the built cdylib. */
+    /** The directory holding the built cdylib (the SDK verifies it against a pin made from its own files, see DevPin). */
     private static function coreDir(): string
     {
         return getenv('SUSSURRANTE_WHISPER_CORE_DIR') ?: self::root() . '/target/debug';
@@ -33,6 +33,9 @@ trait NativeCore
     {
         if (! extension_loaded('ffi')) {
             TestCase::markTestSkipped('ext-ffi is not loaded');
+        }
+        if (is_file(self::coreDir() . '/' . \Sussurrante\Whisper\Adapter\FfiAdapter::FILE) && getenv(\Sussurrante\Whisper\Core\Pin::ENV) === false) {
+            \Sussurrante\Whisper\Tests\Support\DevPin::use(self::coreDir());
         }
         foreach ([self::coreDir() . '/' . \Sussurrante\Whisper\Adapter\FfiAdapter::FILE, self::modelPath(), self::fixture('jfk.wav')] as $f) {
             if (! is_file($f)) {
