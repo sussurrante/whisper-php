@@ -80,6 +80,7 @@ final class BenchDriverTest extends TestCase
             $this->assertSame(2, $r['threads']);
             $this->assertSame($i, $r['repeat']);
             $this->assertSame(10, $r['diag']['core_ms']);
+            $this->assertSame('hello', $r['text']);
             $this->assertGreaterThan(0, $r['wall_ms']);
             $this->assertIsInt($r['peak_rss_kb'], 'the child\'s peak RSS, from RUSAGE_CHILDREN');
             $this->assertSame('X', $r['host']['cpu_model']);

@@ -123,7 +123,7 @@ function runBench(array $args, string $adapter): int
                 'wall_ms' => $wall, 'cpu_ms' => benchCpuMs() - $cpu0,
                 'peak_rss_kb' => benchMaxRssKb($who), 'rss_before_load_kb' => $rssBeforeLoad,
                 'start_unix_ms' => $startMs, 'end_unix_ms' => benchUnixMs(),
-                'diag' => $transcript->diagnostics, 'queue' => $queueTag, 'host' => $host,
+                'diag' => $transcript->diagnostics, 'text' => $transcript->text, 'queue' => $queueTag, 'host' => $host,
             ], fn($v) => $v !== null);
         };
 
