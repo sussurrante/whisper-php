@@ -107,7 +107,7 @@ A table by environment is in the [Laravel README](https://github.com/sussurrante
 
 `$whisper->adapter()` returns `'ffi'` or `'process'`, the adapter in use (it decides on the first call under `auto`, and throws what `auto` would throw when none can work). It is public API and stays in 1.x: `whisper:doctor` and your own health checks may call it. `$whisper->environment()->adapter` predicts it without loading anything, but cannot foresee the fallback `auto` makes when the core fails to load.
 
-**macOS and `fork`:** a forked child that uses the Native core completes with the right Transcript but can run several times slower than its parent (about 7× on an oversubscribed runner; [ADR 0004](https://github.com/sussurrante/whisper/blob/main/docs/adr/0004-openmp-on-in-native-core.md)). Accepted for v1. Do not fork after the model has loaded, or set `KMP_BLOCKTIME=0` in the environment of the whole process.
+**macOS and `fork`:** a forked child that uses the Native core completes with the right Transcript; a child forked after the parent had already run a transcription ran about 7× slower on one 3-core `macos-15` runner (#38's probe); `KMP_BLOCKTIME=0` for the whole process removed it in that run; forking before the first use of the Native core is expected to avoid it but is not measured. Slowness was observed on macOS only; Linux fork timing was not measured ([ADR 0004](https://github.com/sussurrante/whisper/blob/main/docs/adr/0004-openmp-on-in-native-core.md)). Accepted for v1.
 
 ## Testing your own code
 
