@@ -2,7 +2,7 @@
 
 Local Whisper speech-to-text for PHP 8.3 and later: the framework-agnostic PHP Whisper SDK, over the project's Native core. Nothing leaves the machine and there is no API key. Using Laravel? Start with the [Laravel provider](https://github.com/sussurrante/whisper/blob/main/laravel/README.md).
 
-**Status: nothing is released yet.** The package name `sussurrante/whisper` is provisional. The Native core is fetched from a GitHub Release by an explicit install step, and no core release exists, so on a development checkout `install` reports `unpinned` and there is nothing to download; see [releasing](https://github.com/sussurrante/whisper/blob/main/docs/releasing.md). The environments and targets the project stands behind are in the [support matrix](https://github.com/sussurrante/whisper/blob/main/docs/support-matrix.md): Linux x86-64, Linux arm64 and macOS arm64.
+**Status: nothing is released yet.** The package name `sussurrante/whisper` is provisional. The Native core is fetched from a GitHub Release by an explicit install step, and no core release exists, so there is nothing to download yet: the embedded pin file is added at the first release, and until then `install` fails with `internal` (naming the missing file) and `status()` reports `unpinned`. See [releasing](https://github.com/sussurrante/whisper/blob/main/docs/releasing.md). The environments and targets the project stands behind are in the [support matrix](https://github.com/sussurrante/whisper/blob/main/docs/support-matrix.md): Linux x86-64, Linux arm64 and macOS arm64.
 
 ```bash
 composer require sussurrante/whisper
@@ -121,6 +121,6 @@ Type-hint `Transcriber`, not `Whisper`, so a test can swap it.
 
 The workarounds this SDK carries for PHP itself (redirect handling in the stream wrapper, tar extraction, process groups, the C library's identity) are in the [upstream gap register](https://github.com/sussurrante/whisper/blob/main/docs/upstream.md). The Native core is fetched from a GitHub Release and checked against a pin file embedded in this package.
 
-This package is MIT. The Native core it downloads bundles whisper.cpp and ggml (MIT), rubato (MIT), Symphonia (MPL-2.0), LLVM libomp (Apache-2.0 with LLVM exception) and libstdc++ and libgcc (GPL-3.0-or-later with the GCC Runtime Library Exception); its `THIRD_PARTY_NOTICES` file has the texts.
+This package is MIT. The Native core it downloads bundles, among others, whisper.cpp and ggml (MIT), Symphonia (MPL-2.0), LLVM libomp (Apache-2.0 with LLVM exception) and libstdc++ and libgcc (GPL-3.0-or-later with the GCC Runtime Library Exception), besides Rust crates under permissive licences; its `THIRD_PARTY_NOTICES` file is the complete list, with the texts.
 
 Contributing: [CONTRIBUTING.md](https://github.com/sussurrante/whisper/blob/main/CONTRIBUTING.md). This repository is a read-only split of `php/` in the monorepo `sussurrante/whisper`.
