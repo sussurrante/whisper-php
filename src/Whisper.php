@@ -280,7 +280,7 @@ final class Whisper implements Transcriber
     }
 
     /**
-     * The adapter in use, `'ffi'` or `'process'`: what `auto` picks is decided here, the first
+     * The adapter in use, `'ffi'` or `'process'` (public API, kept in 1.x): what `auto` picks is decided here, the first
      * time, and checks the Native core as that adapter's first use does. Throws what the first
      * transcription would throw (never a fallback for the errors above).
      *
