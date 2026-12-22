@@ -7,6 +7,11 @@
  *
  *   php driver.php --cases <dir> --fixtures <dir> --out <file.jsonl> [--adapter ffi|process]
  *                  [--mirror <url> --cache-roots <dir>]
+ *   php driver.php --bench <repeats> --jobs <jobs.json> --out <file.jsonl> [--adapter ffi|process]
+ *                  [--host <host.json>] [--core-pin <file>] [--queue <W>:<k> --start-at <unix ms>]
+ *
+ * `--bench` (#48) is the benchmark mode, in bench.php: it times each public call and writes
+ * records, judges nothing and is never a conformance run (it refuses every conformance flag).
  *
  * `--adapter` (default `ffi`) is the SDK's `adapter:` for every transcription; the line's `adapter`
  * field says which ran. The two runs are judged the same way and must agree case for case.
@@ -62,9 +67,19 @@ function readJson(string $path): array
     return json_decode($text, true, 512, JSON_THROW_ON_ERROR);
 }
 
-$args = getopt('', ['cases:', 'fixtures:', 'out:', 'mirror:', 'cache-roots:', 'core-pin:', 'adapter:']);
+$args = getopt('', ['cases:', 'fixtures:', 'out:', 'mirror:', 'cache-roots:', 'core-pin:', 'adapter:', 'bench:', 'jobs:', 'host:', 'queue:', 'start-at:']);
 $adapter = $args['adapter'] ?? 'ffi';
 in_array($adapter, ['ffi', 'process'], true) || fail("--adapter is ffi or process, not '" . (is_string($adapter) ? $adapter : '') . "'");
+if (isset($args['bench'])) {
+    foreach (['cases', 'fixtures', 'mirror', 'cache-roots'] as $conformanceFlag) {
+        isset($args[$conformanceFlag]) && fail("--bench is not a conformance run: it takes no --$conformanceFlag");
+    }
+    if (isset($args['core-pin'])) {
+        Pin::useFile((string) $args['core-pin']);
+    }
+    require __DIR__ . '/bench.php';
+    exit(runBench($args, $adapter));
+}
 foreach (['cases', 'fixtures', 'out'] as $k) {
     if (! isset($args[$k]) || ! is_string($args[$k])) {
         fail("--$k is required");
