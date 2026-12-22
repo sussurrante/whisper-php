@@ -123,4 +123,4 @@ The workarounds this SDK carries for PHP itself (redirect handling in the stream
 
 This package is MIT. The Native core it downloads bundles, among others, whisper.cpp and ggml (MIT), Symphonia (MPL-2.0), LLVM libomp (Apache-2.0 with LLVM exception) and libstdc++ and libgcc (GPL-3.0-or-later with the GCC Runtime Library Exception), besides Rust crates under permissive licences; its `THIRD_PARTY_NOTICES` file is the complete list, with the texts.
 
-Contributing: [CONTRIBUTING.md](https://github.com/sussurrante/whisper/blob/main/CONTRIBUTING.md). This repository is a read-only split of `php/` in the monorepo `sussurrante/whisper`.
+Contributing: [CONTRIBUTING.md](https://github.com/sussurrante/whisper/blob/main/CONTRIBUTING.md). Once the split repository `whisper-php` is created (see [governance/README.md](https://github.com/sussurrante/whisper/blob/main/governance/README.md)) it will be a read-only split of `php/` in the monorepo `sussurrante/whisper`; until then, work in the monorepo.
