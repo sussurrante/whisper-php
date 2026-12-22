@@ -17,9 +17,10 @@
  *    transcriptions on the Loaded model;
  *  - process: the CLI loads the model on every call, so every call is a First transcription; one
  *    discarded call first primes the CLI binary and the model file in the page cache.
- * With `--queue <W>:<k>` (FFI only) the process is worker k of W: it loads the model, makes one
- * discarded call, waits for `--start-at` (a unix time in ms, so the workers overlap), then makes
- * `repeats` Loaded-model transcriptions tagged with its place. The external decoder is never used.
+ * With `--queue <W>:<k> --sync <dir>` (FFI only) the process is worker k of W: it loads the model,
+ * makes one discarded call, writes `<dir>/ready.<k>`, waits for the file `<dir>/go` (the tool writes
+ * it once all W workers are ready, so they overlap), then makes `repeats` Loaded-model
+ * transcriptions tagged with its place. The external decoder is never used.
  */
 
 declare(strict_types=1);
@@ -93,8 +94,8 @@ function runBench(array $args, string $adapter): int
         preg_match('~^(\d+):(\d+)$~', (string) $args['queue'], $m) || benchFail('--queue is <workers>:<worker>');
         $queue = ['workers' => (int) $m[1], 'worker' => (int) $m[2]];
     }
-    $startAt = isset($args['start-at']) ? (int) $args['start-at'] : null;
-    $queue === null || $startAt !== null || benchFail('--queue needs --start-at');
+    $sync = isset($args['sync']) ? rtrim((string) $args['sync'], '/') : null;
+    $queue === null || $sync !== null || benchFail('--queue needs --sync <dir>');
 
     $whisper = Whisper::create(adapter: $adapter, coreDir: getenv('SUSSURRANTE_WHISPER_CORE_DIR') ?: null, ffmpeg: false);
     $who = $adapter === 'process' ? 1 : 0;
@@ -138,7 +139,8 @@ function runBench(array $args, string $adapter): int
         if ($queue !== null) {
             $whisper->preload($modelPath);
             $record('loaded', 0, null); // discarded
-            while (benchUnixMs() < $startAt) {
+            touch("$sync/ready.{$queue['worker']}");
+            while (! is_file("$sync/go")) {
                 usleep(1000);
             }
             for ($i = 0; $i < $repeats; $i++) {

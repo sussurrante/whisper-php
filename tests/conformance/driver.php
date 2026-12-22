@@ -8,7 +8,7 @@
  *   php driver.php --cases <dir> --fixtures <dir> --out <file.jsonl> [--adapter ffi|process]
  *                  [--mirror <url> --cache-roots <dir>]
  *   php driver.php --bench <repeats> --jobs <jobs.json> --out <file.jsonl> [--adapter ffi|process]
- *                  [--host <host.json>] [--core-pin <file>] [--queue <W>:<k> --start-at <unix ms>]
+ *                  [--host <host.json>] [--core-pin <file>] [--queue <W>:<k> --sync <dir>]
  *
  * `--bench` (#48) is the benchmark mode, in bench.php: it times each public call and writes
  * records, judges nothing and is never a conformance run (it refuses every conformance flag).
@@ -67,7 +67,7 @@ function readJson(string $path): array
     return json_decode($text, true, 512, JSON_THROW_ON_ERROR);
 }
 
-$args = getopt('', ['cases:', 'fixtures:', 'out:', 'mirror:', 'cache-roots:', 'core-pin:', 'adapter:', 'bench:', 'jobs:', 'host:', 'queue:', 'start-at:']);
+$args = getopt('', ['cases:', 'fixtures:', 'out:', 'mirror:', 'cache-roots:', 'core-pin:', 'adapter:', 'bench:', 'jobs:', 'host:', 'queue:', 'sync:']);
 $adapter = $args['adapter'] ?? 'ffi';
 in_array($adapter, ['ffi', 'process'], true) || fail("--adapter is ffi or process, not '" . (is_string($adapter) ? $adapter : '') . "'");
 if (isset($args['bench'])) {
