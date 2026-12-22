@@ -17,7 +17,7 @@
  *    transcriptions on the Loaded model;
  *  - process: the CLI loads the model on every call, so every call is a First transcription; one
  *    discarded call first primes the CLI binary and the model file in the page cache.
- * With `--queue <W>:<k> --sync <dir>` (FFI only) the process is worker k of W: it loads the model,
+ * With `--queue <W>:<k>[:<run>] --sync <dir>` (`run` numbers the independent window: each repeat of a shape starts all workers afresh) (FFI only) the process is worker k of W: it loads the model,
  * makes one discarded call, writes `<dir>/ready.<k>`, waits for the file `<dir>/go` (the tool writes
  * it once all W workers are ready, so they overlap), then makes `repeats` Loaded-model
  * transcriptions tagged with its place. The external decoder is never used.
@@ -91,8 +91,8 @@ function runBench(array $args, string $adapter): int
     $queue = null;
     if (isset($args['queue'])) {
         $adapter === 'ffi' || benchFail('--queue needs the ffi adapter: a queue worker holds a Loaded model');
-        preg_match('~^(\d+):(\d+)$~', (string) $args['queue'], $m) || benchFail('--queue is <workers>:<worker>');
-        $queue = ['workers' => (int) $m[1], 'worker' => (int) $m[2]];
+        preg_match('~^(\d+):(\d+)(?::(\d+))?$~', (string) $args['queue'], $m) || benchFail('--queue is <workers>:<worker>[:<run>]');
+        $queue = ['workers' => (int) $m[1], 'worker' => (int) $m[2], 'run' => (int) ($m[3] ?? 0)];
     }
     $sync = isset($args['sync']) ? rtrim((string) $args['sync'], '/') : null;
     $queue === null || $sync !== null || benchFail('--queue needs --sync <dir>');

@@ -8,7 +8,7 @@
  *   php driver.php --cases <dir> --fixtures <dir> --out <file.jsonl> [--adapter ffi|process]
  *                  [--mirror <url> --cache-roots <dir>]
  *   php driver.php --bench <repeats> --jobs <jobs.json> --out <file.jsonl> [--adapter ffi|process]
- *                  [--host <host.json>] [--core-pin <file>] [--queue <W>:<k> --sync <dir>]
+ *                  [--host <host.json>] [--core-pin <file>] [--queue <W>:<k>[:<run>] --sync <dir>]
  *
  * `--bench` (#48) is the benchmark mode, in bench.php: it times each public call and writes
  * records, judges nothing and is never a conformance run (it refuses every conformance flag).
