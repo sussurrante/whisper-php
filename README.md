@@ -2,7 +2,7 @@
 
 Local Whisper speech-to-text for PHP 8.3 and later: the framework-agnostic PHP Whisper SDK, over the project's Native core. Nothing leaves the machine and there is no API key. Using Laravel? Start with the [Laravel provider](https://github.com/sussurrante/whisper/blob/main/laravel/README.md).
 
-**Status: nothing is released yet.** The package name `sussurrante/whisper` is provisional. The Native core is fetched from a GitHub Release by an explicit install step, and no core release exists, so there is nothing to download yet: the embedded pin file is added at the first release, and until then `install` fails with `internal` (naming the missing file) and `status()` reports `unpinned`. See [releasing](https://github.com/sussurrante/whisper/blob/main/docs/releasing.md). The environments and targets the project stands behind are in the [support matrix](https://github.com/sussurrante/whisper/blob/main/docs/support-matrix.md): Linux x86-64, Linux arm64 and macOS arm64.
+**Status: 1.0.0 is released** as `sussurrante/whisper` on Packagist. The Native core is fetched from a GitHub Release by an explicit install step, which checks it against the SHA-256 the package pins. The environments and targets the project stands behind are in the [support matrix](https://github.com/sussurrante/whisper/blob/main/docs/support-matrix.md): Linux x86-64, Linux arm64 and macOS arm64.
 
 ```bash
 composer require sussurrante/whisper
