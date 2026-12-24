@@ -1,7 +1,8 @@
 # Closes every PR opened on a read-only split repo and points to the monorepo.
 # Source of truth: governance/split-repos/ in sussurrante/whisper. It is copied into
-# php/.github/workflows/ and laravel/.github/workflows/ so the subtree split carries it
+# php/, laravel/, go/, laravel-go/ and laravel-rust/ (.github/workflows/) so the split carries it
 # (a workflow committed only on the split repo would make the split push non-fast-forward).
+# A split repo is named whisper-<directory>: the comment below takes the directory from the name.
 # governance/check.py keeps the copies identical.
 name: Close PRs
 
@@ -13,8 +14,13 @@ permissions: {}
 
 jobs:
   close:
-    # Only the two split repos: never a fork, never a stray copy in the monorepo.
-    if: github.repository == 'sussurrante/whisper-php' || github.repository == 'sussurrante/whisper-laravel'
+    # Only the split repos: never a fork, never a stray copy in the monorepo.
+    if: >-
+      github.repository == 'sussurrante/whisper-php' ||
+      github.repository == 'sussurrante/whisper-laravel' ||
+      github.repository == 'sussurrante/whisper-go' ||
+      github.repository == 'sussurrante/whisper-laravel-go' ||
+      github.repository == 'sussurrante/whisper-laravel-rust'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
