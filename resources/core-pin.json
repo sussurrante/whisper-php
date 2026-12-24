@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "core_version": "1.0.0",
+  "tag": "core-v1.0.0",
+  "repository": "sussurrante/whisper",
+  "targets": {
+    "linux-x86_64-v3": {
+      "shared": {
+        "asset": "sussurrante-whisper-core-1.0.0-linux-x86_64-v3.tar.gz",
+        "sha256": "486ad7711e5d4a02f92fa236c1c7262245d187b457c04c075cff38d1a4175ca3",
+        "size": 5047796,
+        "files": {
+          "libsussurrante_whisper.so": "be6c0203a9a63f9852a5e5f2f48df087a7adcd9d177a624e944f3e9a95c90636",
+          "sussurrante-whisper": "6f959de3dda0d40a3e74033f3dace8974f449b45399c93508de711c0523cd7ec"
+        }
+      },
+      "static": {
+        "asset": "sussurrante-whisper-core-1.0.0-linux-x86_64-v3-static.tar.gz",
+        "sha256": "84cc014971c9fdfebaa64ef08af2f5bafa95755a2bcf360dcb1e2fa3c7de3cf3",
+        "size": 2183736,
+        "files": {
+          "libwsp_engine.a": "01e6c451dfbac38ab424ec63d80d7e379fc659be164128cdea870c2e17ebedbc"
+        }
+      },
+      "goldens_sha256": "e35feb2b244c782b14199dea282231ed29aa5097b7251026cbc31286751d0076"
+    },
+    "linux-arm64-v8.2": {
+      "shared": {
+        "asset": "sussurrante-whisper-core-1.0.0-linux-arm64-v8.2.tar.gz",
+        "sha256": "053be3ac95f92a06b724c45e4a5dc56b34577825acccbd66c2db3c27a81c27d7",
+        "size": 4342444,
+        "files": {
+          "libsussurrante_whisper.so": "daef2ff26b7d7457e71e885665b3be1a08b36ee08c3da6155b62807e657f85fb",
+          "sussurrante-whisper": "46ec1956e813847c5d932d1c20f777e6b6ac25903f0b59ff913e29653088c50f"
+        }
+      },
+      "static": {
+        "asset": "sussurrante-whisper-core-1.0.0-linux-arm64-v8.2-static.tar.gz",
+        "sha256": "7072b3c303528977f707da8cc20aa579fdba9e010fc30ecfee64042eb6034dd6",
+        "size": 2059948,
+        "files": {
+          "libwsp_engine.a": "78670f6505de953a7f60c5ee10e60a35d5d749655bdd6f49f1be7dca7786dfd8"
+        }
+      },
+      "goldens_sha256": "e10fcdce4fd77cd9e91970416fd3c192047fec176ae6c354d24a37923a63ce78"
+    },
+    "macos-arm64": {
+      "shared": {
+        "asset": "sussurrante-whisper-core-1.0.0-macos-arm64.tar.gz",
+        "sha256": "f30da19028b41171d0c61711b0f2fa013d395754be998be768c44f5c8065c224",
+        "size": 3789321,
+        "files": {
+          "libsussurrante_whisper.dylib": "f0b22e687f7712cc7c93857599344b001ca6deff9e8d5fa08ffc08acc6575385",
+          "sussurrante-whisper": "7ba65d24571f5a1158819ac8f1e52c84c802a845ce6de0e8529a93859ecfa6b1"
+        }
+      },
+      "static": {
+        "asset": "sussurrante-whisper-core-1.0.0-macos-arm64-static.tar.gz",
+        "sha256": "fedc9f729996297a8fe0ea2a0eb7415741a8dcf82743de88d0d0aeddadcd77ea",
+        "size": 1193947,
+        "files": {
+          "libwsp_engine.a": "4579f0fb3b881e669bdbc49f4280cf82e7e51f6b36dcc4de19fcefcf695a586f"
+        }
+      },
+      "goldens_sha256": "203f953baac7925005d65d618dd44cf2b1754d372a3850f8245fe29b4a8bb7aa"
+    }
+  }
+}
