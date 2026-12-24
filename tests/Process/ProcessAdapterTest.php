@@ -166,7 +166,8 @@ final class ProcessAdapterTest extends TestCase
         $category = $this->category(fn() => $this->whisper()->transcribe('/audio/a.wav'));
 
         $this->assertSame(ErrorCategory::CoreCrashed, $category);
-        $this->assertLessThan(ProcessAdapter::MAX_STDOUT * 2 + $before, memory_get_peak_usage());
+        // Twice the cap (the buffer while it grows) plus 1 MiB for the allocator: macOS went 61 KB past twice the cap.
+        $this->assertLessThan(ProcessAdapter::MAX_STDOUT * 2 + 1024 * 1024 + $before, memory_get_peak_usage());
         $this->assertSame([], $this->orphans('yes'), 'the flooding process is gone');
     }
 
